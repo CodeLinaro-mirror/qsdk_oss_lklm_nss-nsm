@@ -42,6 +42,10 @@ enum fls_gbl_counters {
 	FLS_GBL_ACTIVE_COUNT = 0,
 	FLS_GBL_CREATE_REQUESTS,
 	FLS_GBL_DELETE_REQUESTS,
+	FLS_GBL_SFE_ACTIVE_COUNT,
+#ifdef NSS_NSM_PPE_MODE
+	FLS_GBL_PPE_ACTIVE_COUNT,
+#endif
 	FLS_GBL_COUNTERS_MAX
 };
 
@@ -56,7 +60,56 @@ enum fls_gbl_exception_counters {
 	FLS_GBL_EXCEPTION_COUNTERS_MAX
 };
 
-void fls_stats_init(void);
+#ifdef NSS_NSM_PPE_MODE
+/*
+ * PPE event per-connection counters
+ */
+enum fls_ppe_conn_counters {
+	FLS_PPE_CONN_PACKET_CB_INVOKED = 0,	/* Total stc_packet_cb invocations */
+	FLS_PPE_CONN_FLOW_INIT,			/* Flow initialised on first CB */
+	FLS_PPE_CONN_RT_DEF_EVENT_CREATED,	/* DEF events created via rt_samples */
+	FLS_PPE_CONN_XL_EVENT_CREATED,		/* XL events created */
+	FLS_PPE_CONN_XXL_EVENT_CREATED,		/* XXL events created */
+	FLS_PPE_CONN_ZERO_PKT_CB,		/* CBs skipped: hardware reported 0 packets */
+	FLS_PPE_CONN_SINGLE_PKT_CB,		/* CBs with 1 packet: IAT stats skipped */
+	FLS_PPE_CONN_COUNTERS_MAX
+};
+
+/*
+ * PPE event per-connection exception counters
+ */
+enum fls_ppe_conn_exception_counters {
+	FLS_PPE_CONN_EXCEPTION_NULL_CMN = 0,		/* NULL cmn on stc_packet_cb entry */
+	FLS_PPE_CONN_EXCEPTION_INVALID_RT_FLAGS,	/* Invalid rt_flags in rt_samples */
+	FLS_PPE_CONN_EXCEPTION_INVALID_CMN_STATE,	/* NULL orig/reply in rt_samples */
+	FLS_PPE_CONN_EXCEPTION_INVALID_WINDOW_CLOSE,	/* Window already closed in rt_samples */
+	FLS_PPE_CONN_EXCEPTION_COUNTERS_MAX
+};
+
+/*
+ * PPE event global counters
+ */
+enum fls_ppe_gbl_counters {
+	FLS_PPE_GBL_TOTAL_PACKET_CBS = 0,	/* Total stc_packet_cb calls across all conns */
+	FLS_PPE_GBL_TOTAL_DEF_EVENTS,		/* Total DEF events created */
+	FLS_PPE_GBL_TOTAL_XL_EVENTS,		/* Total XL events created */
+	FLS_PPE_GBL_TOTAL_XXL_EVENTS,		/* Total XXL events created */
+	FLS_PPE_GBL_COUNTERS_MAX
+};
+
+/*
+ * PPE event global exception counters
+ */
+enum fls_ppe_gbl_exception_counters {
+	FLS_PPE_GBL_EXCEPTION_NULL_CMN = 0,		/* NULL cmn on stc_packet_cb entry */
+	FLS_PPE_GBL_EXCEPTION_INVALID_RT_FLAGS,		/* Invalid rt_flags in rt_samples */
+	FLS_PPE_GBL_EXCEPTION_INVALID_CMN_STATE,	/* NULL orig/reply in rt_samples */
+	FLS_PPE_GBL_EXCEPTION_INVALID_WINDOW_CLOSE,	/* Window already closed in rt_samples */
+	FLS_PPE_GBL_EXCEPTION_COUNTERS_MAX
+};
+#endif /* NSS_NSM_PPE_MODE */
+
+bool fls_stats_init(void);
 void fls_stats_deinit(void);
 
 #endif /* __FLS_STATS_H */

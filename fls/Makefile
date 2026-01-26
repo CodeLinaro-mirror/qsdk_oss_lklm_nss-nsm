@@ -8,7 +8,11 @@ qca-nss-fls-lite-y := fls_config.o fls_debug.o fls_init.o fls_flow.o fls_chardev
 ccflags-y += -DFLS_LITE_ENABLE
 else
 obj-m += qca-nss-fls.o
-qca-nss-fls-y := fls_config.o fls_debug.o fls_init.o fls_flow.o fls_chardev.o fls_rfs.o fls_conn.o fls_def_sensor.o fls_sensor_manager.o fls_stats.o
+qca-nss-fls-y := fls_config.o fls_debug.o fls_init.o fls_flow.o fls_chardev.o fls_rfs.o fls_conn.o fls_def_sensor.o fls_event.o fls_sensor_manager.o fls_stats.o
+ifneq ($(filter ipq52xx ipq96xx,$(SoC)),)
+ccflags-y += -DNSS_NSM_PPE_MODE
+qca-nss-fls-y += fls_ppe_event.o
+endif
 endif
 
 ccflags-$(FLS_ECM_CLASSIFIER_EMESH_ENABLE) += -DFLS_ECM_CLASSIFIER_EMESH_ENABLE

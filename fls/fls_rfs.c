@@ -81,7 +81,7 @@ void fls_rfs_clean_events(void)
 	spin_lock_irqsave(&event_log.write_lock, irqflags_write);
 
 	memset(event_log.event_ring_buf, 0, (event_log.mask + 1) * sizeof(struct fls_event));
-	printk("Flushed FLS rfs ring buffer, WI = %u, RI = %u", event_log.write_index, event_log.read_index);
+	FLS_INFO("Flushed FLS rfs ring buffer, WI = %u, RI = %u\n", event_log.write_index, event_log.read_index);
 	event_log.write_index = 0;
 
 	spin_unlock_irqrestore(&event_log.write_lock, irqflags_write);

@@ -275,6 +275,7 @@ int fls_flow_fill_udp_clf_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tu
 	if (!nf_ct_is_confirmed(ct) || nf_ct_is_dying(ct)) {
 		return 0;
 	}
+
 	ret = ecm_classifier_emesh_sawf_get_connection_info(ct, &udp_clf_flow->org_dscp, &udp_clf_flow->ret_dscp,
 			&udp_clf_flow->is_src_wiphy, &udp_clf_flow->is_dst_wiphy);
 #endif

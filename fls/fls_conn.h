@@ -11,6 +11,9 @@
 #include <linux/spinlock.h>
 #include <linux/if_ether.h>
 #include "fls_stats.h"
+#ifdef NSS_NSM_PPE_MODE
+#include <ppe_stc.h>
+#endif
 #include <sfe_api.h>
 #include "fls_sensor_manager.h"
 #include "fls_def_sensor.h"
@@ -45,6 +48,8 @@ struct fls_conn_cmn {
 	struct fls_def_sensor_timers *timers;
 	struct fls_conn *orig;
 	struct fls_conn *reply;
+	atomic_t xl_xxl_count;		/* Per-bidi-conn counter for XL/XXL sample iterations */
+	uint32_t rt_flags;		/* Per-connection window state machine flags (SM/MD/LG) */
 };
 
 struct fls_conn {
@@ -70,6 +75,10 @@ struct fls_conn {
 	ktime_t last_ts;		/* last packet arrival */
 	atomic_t fls_conn_counters[FLS_CONN_COUNTERS_MAX];
 	atomic_t fls_conn_exception_counters[FLS_CONN_EXCEPTION_COUNTERS_MAX];
+#ifdef NSS_NSM_PPE_MODE
+	atomic_t fls_ppe_conn_counters[FLS_PPE_CONN_COUNTERS_MAX];
+	atomic_t fls_ppe_conn_exception_counters[FLS_PPE_CONN_EXCEPTION_COUNTERS_MAX];
+#endif
 };
 
 struct fls_conn_tracker {
@@ -89,7 +98,31 @@ extern struct fls_conn_tracker fct;
 extern s64 fls_conn_timeout;
 
 extern uint8_t fls_conn_stats_update(void *connection, struct sk_buff *skb);
+#ifdef NSS_NSM_PPE_MODE
+extern void fls_conn_ppe_stc_packet_cb(void *app_data, struct ppe_stc_fls_data *fls_data);
+
+extern void fls_conn_ppe_create(uint8_t ip_version,
+					uint8_t protocol,
+					uint32_t *orig_src_ip,
+					uint16_t orig_src_port,
+					uint32_t *orig_dest_ip,
+					uint16_t orig_dest_port,
+					void **orig_conn,
+					void **repl_conn);
+#endif
 extern struct fls_conn *fls_conn_lookup(uint8_t ip_version,
+											uint8_t protocol,
+											uint32_t *src_ip,
+											uint16_t src_port,
+											uint32_t *dest_ip,
+											uint16_t dest_port);
+
+/*
+ * fls_conn_lookup_locked() requires the caller to already hold fct.lock,
+ * and expects the caller to keep holding it while it dereferences the
+ * returned connection, to avoid racing with a concurrent fls_conn_delete().
+ */
+extern struct fls_conn *fls_conn_lookup_locked(uint8_t ip_version,
 											uint8_t protocol,
 											uint32_t *src_ip,
 											uint16_t src_port,
@@ -102,14 +135,19 @@ struct fls_conn *fls_conn_create_flow(uint8_t ip_version,
 											uint32_t *src_ip,
 											uint16_t src_port,
 											uint32_t *dest_ip,
-											uint16_t dest_port);
+											uint16_t dest_port,
+											int mode);
+
 struct fls_conn *fls_conn_create_bidiflow(uint8_t ip_version,
 										uint8_t protocol,
 										uint32_t *orig_src_ip,
 										uint16_t orig_src_port,
 										uint32_t *orig_dest_ip,
 										uint16_t orig_dest_port,
-										bool isexternal, ktime_t last_ts);
+										bool isexternal,
+										ktime_t last_ts,
+										int mode);
+
 extern void fls_conn_create(uint8_t ip_version,
 										uint8_t protocol,
 										uint32_t *orig_src_ip,

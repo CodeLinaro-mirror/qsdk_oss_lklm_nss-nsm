@@ -52,6 +52,8 @@ enum fls_rfs_event_types {
 
 };
 
+#define FLS_EVENT_DIR_MARKER  0xEB		/* Sentinel value marking a bidirectional event */
+
 struct fls_def_event_window {
 	uint32_t orig_packets;
 	uint32_t orig_bytes;

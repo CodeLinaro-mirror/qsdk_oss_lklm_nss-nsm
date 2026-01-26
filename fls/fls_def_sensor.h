@@ -14,6 +14,7 @@
 #define FLS_CONFIG_MAX_SAMPLE_COUNT 5
 #define FLS_CONFIG_WINDOWS 3
 #define FLS_DEF_SENSOR_WINDOW_LG (FLS_CONFIG_WINDOWS - 1)
+#define FLS_DEF_SENSOR_WINDOW_MD 1
 #define FLS_DEF_SENSOR_TOTAL_TIME (fls_config_window_sz[FLS_DEF_SENSOR_WINDOW_LG] * fls_config_sample_count)
 #define FLS_DEF_SENSOR_WINDOW_FLAG_SM 0x01
 #define FLS_DEF_SENSOR_WINDOW_FLAG_MD 0x02
@@ -32,6 +33,7 @@ extern uint32_t fls_config_sample_count;
 extern uint32_t fls_config_bytes;
 extern uint32_t fls_config_ipat;
 extern uint32_t fls_config_stop_forever;
+extern uint32_t fls_config_ppe_stop_evict;
 extern uint32_t fls_config_pkts_hwm;
 extern uint32_t fls_config_bytes_hwm;
 extern uint32_t fls_config_burst;
@@ -50,6 +52,7 @@ struct fls_def_sensor_burst {
 	uint32_t sz;
 	ktime_t start;
 	ktime_t last;
+	uint64_t elapsed;	/* Accumulated duration (ns) from prior windows */
 };
 
 struct fls_def_sensor_window {

@@ -7,6 +7,9 @@
 #include "fls_conn.h"
 #include "fls_debug.h"
 #include "fls_stats.h"
+#ifdef NSS_NSM_PPE_MODE
+#include "fls_ppe_event.h"
+#endif
 
 #ifndef FLS_LITE_ENABLE
 
@@ -24,6 +27,13 @@ static struct dentry *fls_gbl_stats_file;
  * Debugfs file for per-connection statistics
  */
 static struct dentry *fls_conn_stats_file;
+
+#ifdef NSS_NSM_PPE_MODE
+/*
+ * Debugfs file for PPE event statistics
+ */
+static struct dentry *fls_ppe_stats_file;
+#endif
 
 /*
  * String representations for FLS conn counters
@@ -52,6 +62,31 @@ static const char *fls_conn_exception_counters_str[] = {
 	"fls_conn_exception_reinspect_sfe_enable_fail"
 };
 
+#ifdef NSS_NSM_PPE_MODE
+/*
+ * String representations for PPE per-connection counters
+ */
+static const char *fls_ppe_conn_counters_str[] = {
+	"fls_ppe_conn_packet_cb_invoked",
+	"fls_ppe_conn_flow_init",
+	"fls_ppe_conn_rt_def_event_created",
+	"fls_ppe_conn_xl_event_created",
+	"fls_ppe_conn_xxl_event_created",
+	"fls_ppe_conn_zero_pkt_cb",
+	"fls_ppe_conn_single_pkt_cb"
+};
+
+/*
+ * String representations for PPE per-connection exception counters
+ */
+static const char *fls_ppe_conn_exception_counters_str[] = {
+	"fls_ppe_conn_exception_null_cmn",
+	"fls_ppe_conn_exception_invalid_rt_flags",
+	"fls_ppe_conn_exception_invalid_cmn_state",
+	"fls_ppe_conn_exception_invalid_window_close"
+};
+#endif /* NSS_NSM_PPE_MODE */
+
 /*
  * String representations for FLS global common counters
  */
@@ -59,6 +94,10 @@ static const char *fls_gbl_counters_str[] = {
 	"active_connection_count",
 	"create_request_count",
 	"delete_request_count",
+	"sfe_active_connection_count",
+#ifdef NSS_NSM_PPE_MODE
+	"ppe_active_connection_count",
+#endif
 };
 
 /*
@@ -111,15 +150,6 @@ static int fls_gbl_stats_open(struct inode *inode, struct file *file)
 }
 
 /*
- * fls_gbl_stats_release()
- *	Release callback for debugfs connection stats file
- */
-static int fls_gbl_stats_release(struct inode *inode, struct file *file)
-{
-	return single_release(inode, file);
-}
-
-/*
  * File operations for debugfs connection stats file
  */
 static const struct file_operations fls_gbl_stats_fops = {
@@ -127,7 +157,7 @@ static const struct file_operations fls_gbl_stats_fops = {
 	.open = fls_gbl_stats_open,
 	.read = seq_read,
 	.llseek = seq_lseek,
-	.release = fls_gbl_stats_release,
+	.release = single_release,
 };
 
 /*
@@ -153,9 +183,17 @@ static int fls_conn_stats_show(struct seq_file *s, void *unused)
 
 	while (conn) {
 		if (conn->ip_version == 4) {
-			seq_printf(s, "\nConnection @ %p: IP Version: %u, Protocol: %u, Traffic Class: %u, Source IP: %pI4, Source Port: %hu, Dest IP: %pI4, Dest Port: %hu\n", conn, conn->ip_version, conn->protocol, conn->traffic_class, &conn->src_ip[0], ntohs(conn->src_port), &conn->dest_ip[0], ntohs(conn->dest_port));
+			seq_printf(s, "\nConnection @ %p: IP Version: %u, Protocol: %u, AE: %s, Traffic Class: %u, Source IP: %pI4, Source Port: %hu, Dest IP: %pI4, Dest Port: %hu\n",
+					conn, conn->ip_version, conn->protocol,
+					(conn->ae_mode == FLS_CONN_AE_MODE_PPE) ? "PPE" : "SFE",
+					conn->traffic_class, &conn->src_ip[0], ntohs(conn->src_port),
+					&conn->dest_ip[0], ntohs(conn->dest_port));
 		} else if (conn->ip_version == 6) {
-			seq_printf(s, "\nConnection @ %p: IP Version: %u, Protocol: %u, Traffic Class: %u, Source IP: %pI6, Source Port: %hu, Dest IP: %pI6, Dest Port: %hu\n", conn, conn->ip_version, conn->protocol, conn->traffic_class, &conn->src_ip[0], ntohs(conn->src_port), &conn->dest_ip[0], ntohs(conn->dest_port));
+			seq_printf(s, "\nConnection @ %p: IP Version: %u, Protocol: %u, AE: %s, Traffic Class: %u, Source IP: %pI6, Source Port: %hu, Dest IP: %pI6, Dest Port: %hu\n",
+					conn, conn->ip_version, conn->protocol,
+					(conn->ae_mode == FLS_CONN_AE_MODE_PPE) ? "PPE" : "SFE",
+					conn->traffic_class, &conn->src_ip[0], ntohs(conn->src_port),
+					&conn->dest_ip[0], ntohs(conn->dest_port));
 		}
 
 		seq_printf(s, "  FLS Conn Counters:\n");
@@ -173,6 +211,31 @@ static int fls_conn_stats_show(struct seq_file *s, void *unused)
 				seq_printf(s, "    %s: %u\n", fls_conn_exception_counters_str[i], value);
 			}
 		}
+
+#ifdef NSS_NSM_PPE_MODE
+		if (conn->ae_mode == FLS_CONN_AE_MODE_PPE) {
+			seq_printf(s, "  PPE Conn Counters:\n");
+			for (i = 0; i < ARRAY_SIZE(fls_ppe_conn_counters_str); i++) {
+				uint32_t value = (uint32_t)atomic_read(&conn->fls_ppe_conn_counters[i]);
+				if (value > 0) {
+					seq_printf(s, "    %s: %u\n", fls_ppe_conn_counters_str[i], value);
+				}
+			}
+
+			seq_printf(s, "  PPE Conn Exception Counters:\n");
+			for (i = 0; i < ARRAY_SIZE(fls_ppe_conn_exception_counters_str); i++) {
+				uint32_t value = (uint32_t)atomic_read(&conn->fls_ppe_conn_exception_counters[i]);
+				if (value > 0) {
+					seq_printf(s, "    %s: %u\n", fls_ppe_conn_exception_counters_str[i], value);
+				}
+			}
+
+			seq_printf(s, "  PPE Sample progress: sample_index=%u events=%u rt_flags=0x%x\n",
+					conn->stats.isd.sample_index,
+					conn->stats.isd.events,
+					conn->cmn ? conn->cmn->rt_flags : 0);
+		}
+#endif
 
 		conn = conn->all_next;
 	}
@@ -200,7 +263,132 @@ static const struct file_operations fls_conn_stats_fops = {
 	.llseek = seq_lseek,
 	.release = single_release,
 };
+#ifdef NSS_NSM_PPE_MODE
 
+/*
+ * String representations for PPE global counters
+ */
+static const char *fls_ppe_gbl_counters_str[] = {
+	"fls_ppe_gbl_total_packet_cbs",
+	"fls_ppe_gbl_total_def_events",
+	"fls_ppe_gbl_total_xl_events",
+	"fls_ppe_gbl_total_xxl_events"
+};
+
+/*
+ * String representations for PPE global exception counters
+ */
+static const char *fls_ppe_gbl_exception_counters_str[] = {
+	"fls_ppe_gbl_exception_null_cmn",
+	"fls_ppe_gbl_exception_invalid_rt_flags",
+	"fls_ppe_gbl_exception_invalid_cmn_state",
+	"fls_ppe_gbl_exception_invalid_window_close"
+};
+
+/*
+ * fls_ppe_stats_show()
+ *	Read callback for debugfs PPE event stats file.
+ *	Prints global PPE counters and per-connection PPE counters.
+ */
+static int fls_ppe_stats_show(struct seq_file *s, void *unused)
+{
+	struct fls_conn *conn;
+	int i;
+
+	seq_printf(s, "FLS PPE Global Counters:\n");
+	for (i = 0; i < FLS_PPE_GBL_COUNTERS_MAX; i++) {
+		uint32_t value = (uint32_t)atomic_read(&gbl_ppe_fls.fls_ppe_gbl_counters[i]);
+		if (value > 0) {
+			seq_printf(s, "  %s: %u\n", fls_ppe_gbl_counters_str[i], value);
+		}
+	}
+
+	seq_printf(s, "\nFLS PPE Global Exception Counters:\n");
+	for (i = 0; i < FLS_PPE_GBL_EXCEPTION_COUNTERS_MAX; i++) {
+		uint32_t value = (uint32_t)atomic_read(&gbl_ppe_fls.fls_ppe_gbl_exception_counters[i]);
+		if (value > 0) {
+			seq_printf(s, "  %s: %u\n", fls_ppe_gbl_exception_counters_str[i], value);
+		}
+	}
+
+	seq_printf(s, "\nFLS PPE Per-Connection Counters:\n");
+
+	spin_lock_bh(&fct.lock);
+
+	conn = fct.all_connections_head;
+	if (!conn) {
+		seq_printf(s, "  No active connections\n");
+		spin_unlock_bh(&fct.lock);
+		return 0;
+	}
+
+	while (conn) {
+		if (conn->ae_mode != FLS_CONN_AE_MODE_PPE) {
+			conn = conn->all_next;
+			continue;
+		}
+
+		if (conn->ip_version == 4) {
+			seq_printf(s, "\n  Connection @ %p: IP Version: %u, Protocol: %u, Source IP: %pI4, Source Port: %hu, Dest IP: %pI4, Dest Port: %hu\n",
+					conn, conn->ip_version, conn->protocol,
+					&conn->src_ip[0], ntohs(conn->src_port),
+					&conn->dest_ip[0], ntohs(conn->dest_port));
+		} else if (conn->ip_version == 6) {
+			seq_printf(s, "\n  Connection @ %p: IP Version: %u, Protocol: %u, Source IP: %pI6, Source Port: %hu, Dest IP: %pI6, Dest Port: %hu\n",
+					conn, conn->ip_version, conn->protocol,
+					&conn->src_ip[0], ntohs(conn->src_port),
+					&conn->dest_ip[0], ntohs(conn->dest_port));
+		}
+
+		seq_printf(s, "    Sample progress: sample_index=%u events=%u rt_flags=0x%x\n",
+				conn->stats.isd.sample_index,
+				conn->stats.isd.events,
+				conn->cmn ? conn->cmn->rt_flags : 0);
+
+		seq_printf(s, "    PPE Conn Counters:\n");
+		for (i = 0; i < ARRAY_SIZE(fls_ppe_conn_counters_str); i++) {
+			uint32_t value = (uint32_t)atomic_read(&conn->fls_ppe_conn_counters[i]);
+			if (value > 0) {
+				seq_printf(s, "      %s: %u\n", fls_ppe_conn_counters_str[i], value);
+			}
+		}
+
+		seq_printf(s, "    PPE Conn Exception Counters:\n");
+		for (i = 0; i < ARRAY_SIZE(fls_ppe_conn_exception_counters_str); i++) {
+			uint32_t value = (uint32_t)atomic_read(&conn->fls_ppe_conn_exception_counters[i]);
+			if (value > 0) {
+				seq_printf(s, "      %s: %u\n", fls_ppe_conn_exception_counters_str[i], value);
+			}
+		}
+
+		conn = conn->all_next;
+	}
+
+	spin_unlock_bh(&fct.lock);
+	return 0;
+}
+
+/*
+ * fls_ppe_stats_open()
+ *	Open callback for debugfs PPE event stats file
+ */
+static int fls_ppe_stats_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, fls_ppe_stats_show, NULL);
+}
+
+/*
+ * File operations for debugfs PPE event stats file
+ */
+static const struct file_operations fls_ppe_stats_fops = {
+	.owner = THIS_MODULE,
+	.open = fls_ppe_stats_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+#endif /* NSS_NSM_PPE_MODE */
 /*
  * fls_stats_deinit()
  *	De-initializes debugfs entries for connections.
@@ -216,20 +404,27 @@ void fls_stats_deinit(void)
 		debugfs_remove(fls_conn_stats_file);
 		fls_conn_stats_file = NULL;
 	}
+
+#ifdef NSS_NSM_PPE_MODE
+	if (fls_ppe_stats_file) {
+		debugfs_remove(fls_ppe_stats_file);
+		fls_ppe_stats_file = NULL;
+	}
+#endif
 }
 
 /*
  * fls_stats_init()
  *	Initializes debugfs entry for per-connection statistics.
  */
-void fls_stats_init(void)
+bool fls_stats_init(void)
 {
 	if (!fls_debug_root_dir) {
 		fls_debug_root_dir = debugfs_create_dir("fls", NULL);
 		if (IS_ERR_OR_NULL(fls_debug_root_dir)) {
 			FLS_ERROR("Failed to create debugfs directory 'fls'\n");
 			fls_debug_root_dir = NULL;
-			return;
+			return false;
 		}
 	}
 
@@ -237,7 +432,8 @@ void fls_stats_init(void)
 	if (IS_ERR_OR_NULL(fls_gbl_stats_file)) {
 		FLS_ERROR("Failed to create debugfs file 'gbl_stats'\n");
 		fls_gbl_stats_file = NULL;
-		return;
+		fls_stats_deinit();
+		return false;
 	}
 
 	FLS_INFO("Debugfs 'fls/gbl_stats' created\n");
@@ -246,10 +442,25 @@ void fls_stats_init(void)
 	if (IS_ERR_OR_NULL(fls_conn_stats_file)) {
 		FLS_ERROR("Failed to create debugfs file 'fls/conn_stats'\n");
 		fls_conn_stats_file = NULL;
-		return;
+		fls_stats_deinit();
+		return false;
 	}
 
 	FLS_INFO("Debugfs 'fls/conn_stats' created\n");
+
+#ifdef NSS_NSM_PPE_MODE
+	fls_ppe_stats_file = debugfs_create_file("ppe_stats", 0444, fls_debug_root_dir, NULL, &fls_ppe_stats_fops);
+	if (IS_ERR_OR_NULL(fls_ppe_stats_file)) {
+		FLS_ERROR("Failed to create debugfs file 'fls/ppe_stats'\n");
+		fls_ppe_stats_file = NULL;
+		fls_stats_deinit();
+		return false;
+	}
+
+	FLS_INFO("Debugfs 'fls/ppe_stats' created\n");
+#endif
+
+	return true;
 }
 
 #endif /* FLS_LITE_ENABLE */
