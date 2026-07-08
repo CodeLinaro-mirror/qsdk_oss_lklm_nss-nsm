@@ -4,28 +4,22 @@
  */
 
 #include <linux/types.h>
-#include <linux/spinlock.h>
+#include <linux/percpu.h>
+#include <linux/string.h>
 
 #include "fls_conn.h"
 #include "fls_event.h"
 #include "fls_config.h"
 #include "fls_debug.h"
 
-static struct fls_event event;
-
 /*
- * event_lock protects the shared static `event` build-and-enqueue
- * sequence below. fls_def_sensor_event_create() is invoked both from
- * SFE hrtimer callbacks (hardirq context, per-connection, potentially
- * concurrent across CPUs) and from the PPE STC packet callback (which
- * already holds fct.lock in hardirq context). Neither caller serializes
- * against the other, so without this lock concurrent invocations can
- * interleave writes into `event` and enqueue a corrupted mix of two
- * connections' data. Must be taken with irqsave since callers run in
- * hardirq context.
+ * per_cpu_event is allocated in fls_def_sensor_init(). Each CPU builds its
+ * event in its own buffer, so concurrent callers on different CPUs cannot
+ * overwrite each other's data. fls_def_sensor_event_create() is invoked from
+ * both hrtimer callbacks and the PPE STC packet callback (hardirq), so local
+ * interrupts are disabled around the build-and-enqueue sequence to prevent
+ * same-CPU nesting from corrupting the buffer.
  */
-static DEFINE_SPINLOCK(event_lock);
-
 /*
  * fls_def_sensor_window_to_event_window()
  *	Copies accumulated statistics from the originator and reply sensor windows
@@ -126,6 +120,7 @@ void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_r
 	uint32_t i;
 	struct fls_conn *orig;
 	struct fls_conn *reverse;
+	struct fls_event *event;
 	unsigned long irqflags;
 
 	if (!conn->reverse) {
@@ -152,62 +147,64 @@ void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_r
 	 * The dir field is set to FLS_EVENT_DIR_MARKER to indicate this
 	 * is a bidirectional event carrying both orig and reply windows.
 	 */
-	spin_lock_irqsave(&event_lock, irqflags);
+	local_irq_save(irqflags);
+	event = this_cpu_ptr(per_cpu_event);
+	memset(event, 0, sizeof(*event));
 
-	event.event_type = type;
+	event->event_type = type;
 
-	event.dir = FLS_EVENT_DIR_MARKER;
-	event.ip_version = conn->ip_version;
-	event.protocol = conn->protocol;
+	event->dir = FLS_EVENT_DIR_MARKER;
+	event->ip_version = conn->ip_version;
+	event->protocol = conn->protocol;
 
-	event.orig_src_port = orig->src_port;
-	event.orig_dest_port = orig->dest_port;
-	event.orig_src_ip[0] = orig->src_ip[0];
-	event.orig_src_ip[1] = orig->src_ip[1];
-	event.orig_src_ip[2] = orig->src_ip[2];
-	event.orig_src_ip[3] = orig->src_ip[3];
-	event.orig_dest_ip[0] = orig->dest_ip[0];
-	event.orig_dest_ip[1] = orig->dest_ip[1];
-	event.orig_dest_ip[2] = orig->dest_ip[2];
-	event.orig_dest_ip[3] = orig->dest_ip[3];
+	event->orig_src_port = orig->src_port;
+	event->orig_dest_port = orig->dest_port;
+	event->orig_src_ip[0] = orig->src_ip[0];
+	event->orig_src_ip[1] = orig->src_ip[1];
+	event->orig_src_ip[2] = orig->src_ip[2];
+	event->orig_src_ip[3] = orig->src_ip[3];
+	event->orig_dest_ip[0] = orig->dest_ip[0];
+	event->orig_dest_ip[1] = orig->dest_ip[1];
+	event->orig_dest_ip[2] = orig->dest_ip[2];
+	event->orig_dest_ip[3] = orig->dest_ip[3];
 
 	/*
 	 * Populate reply-direction address fields from the reverse connection.
 	 */
-	event.ret_src_port = reverse->src_port;
-	event.ret_dest_port = reverse->dest_port;
-	event.ret_src_ip[0] = reverse->src_ip[0];
-	event.ret_src_ip[1] = reverse->src_ip[1];
-	event.ret_src_ip[2] = reverse->src_ip[2];
-	event.ret_src_ip[3] = reverse->src_ip[3];
-	event.ret_dest_ip[0] = reverse->dest_ip[0];
-	event.ret_dest_ip[1] = reverse->dest_ip[1];
-	event.ret_dest_ip[2] = reverse->dest_ip[2];
-	event.ret_dest_ip[3] = reverse->dest_ip[3];
-	event.timestamp = time;
+	event->ret_src_port = reverse->src_port;
+	event->ret_dest_port = reverse->dest_port;
+	event->ret_src_ip[0] = reverse->src_ip[0];
+	event->ret_src_ip[1] = reverse->src_ip[1];
+	event->ret_src_ip[2] = reverse->src_ip[2];
+	event->ret_src_ip[3] = reverse->src_ip[3];
+	event->ret_dest_ip[0] = reverse->dest_ip[0];
+	event->ret_dest_ip[1] = reverse->dest_ip[1];
+	event->ret_dest_ip[2] = reverse->dest_ip[2];
+	event->ret_dest_ip[3] = reverse->dest_ip[3];
+	event->timestamp = time;
 
 	if (type == FLS_RFS_EVENT_TYPE_XXL) {
 		/*
 		 * sample[0].window[0] contains large window data.
 		 * window will be closed until next sample starts.
 		 */
-		FLS_TRACE("src_ip: %x dest_ip:%x src_port:%d dest_port;%d\n", event.orig_src_ip[0], event.orig_dest_ip[0], event.orig_src_port, event.orig_dest_port);
-		FLS_TRACE("ret_src_ip: %x ret_dest_ip:%x ret_src_port:%d ret_dest_port;%d\n", event.ret_src_ip[0], event.ret_dest_ip[0], event.ret_src_port, event.ret_dest_port);
-		fls_def_sensor_window_to_event_window(&orig->stats.isd.xxl_sample.window[FLS_DEF_SENSOR_WINDOW_LG], &reverse->stats.isd.xxl_sample.window[FLS_DEF_SENSOR_WINDOW_LG],&event.def_event.samples[0].window[0]);
+		FLS_TRACE("src_ip: %x dest_ip:%x src_port:%d dest_port;%d\n", event->orig_src_ip[0], event->orig_dest_ip[0], event->orig_src_port, event->orig_dest_port);
+		FLS_TRACE("ret_src_ip: %x ret_dest_ip:%x ret_src_port:%d ret_dest_port;%d\n", event->ret_src_ip[0], event->ret_dest_ip[0], event->ret_src_port, event->ret_dest_port);
+		fls_def_sensor_window_to_event_window(&orig->stats.isd.xxl_sample.window[FLS_DEF_SENSOR_WINDOW_LG], &reverse->stats.isd.xxl_sample.window[FLS_DEF_SENSOR_WINDOW_LG],&event->def_event.samples[0].window[0]);
 		orig->stats.isd.xxl_sample.last_packet_time = 0;
 		reverse->stats.isd.xxl_sample.last_packet_time = 0;
 		orig->stats.isd.xxl_sample.sample_start_time = time;
 		reverse->stats.isd.xxl_sample.sample_start_time = time;
 
-		event.def_event.window_length[0] = fls_config_xxl_window;
-		event.def_event.sample_count = 1;
-		FLS_TRACE("xxl_window_len;%d\n", event.def_event.window_length[0]);
+		event->def_event.window_length[0] = fls_config_xxl_window;
+		event->def_event.sample_count = 1;
+		FLS_TRACE("xxl_window_len;%d\n", event->def_event.window_length[0]);
 
-		if (sendevent && !fls_rfs_enqueue(&event)) {
+		if (sendevent && !fls_rfs_enqueue(event)) {
 			FLS_TRACE("XXL Event dropped!\n");
 			atomic_inc(&orig->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_XXL_FAIL]);
 			atomic_inc(&reverse->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_XXL_FAIL]);
-			spin_unlock_irqrestore(&event_lock, irqflags);
+			local_irq_restore(irqflags);
 			return;
 		}
 
@@ -220,7 +217,7 @@ void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_r
 
 		orig->stats.isd.sendevent = true;
 		reverse->stats.isd.sendevent = true;
-		spin_unlock_irqrestore(&event_lock, irqflags);
+		local_irq_restore(irqflags);
 		return;
 	}
 
@@ -229,21 +226,21 @@ void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_r
 		 * sample[0].window[0] contains large window data.
 		 * window will be closed until next sample starts.
 		 */
-		fls_def_sensor_window_to_event_window(&orig->stats.isd.xl_sample.window[FLS_DEF_SENSOR_WINDOW_LG], &reverse->stats.isd.xl_sample.window[FLS_DEF_SENSOR_WINDOW_LG],&event.def_event.samples[0].window[0]);
+		fls_def_sensor_window_to_event_window(&orig->stats.isd.xl_sample.window[FLS_DEF_SENSOR_WINDOW_LG], &reverse->stats.isd.xl_sample.window[FLS_DEF_SENSOR_WINDOW_LG],&event->def_event.samples[0].window[0]);
 
 		orig->stats.isd.xl_sample.last_packet_time = 0;
 		reverse->stats.isd.xl_sample.last_packet_time = 0;
 		orig->stats.isd.xl_sample.sample_start_time = time;
 		reverse->stats.isd.xl_sample.sample_start_time = time;
 
-		event.def_event.window_length[0] = fls_config_xl_window;
-		event.def_event.sample_count = 1;
+		event->def_event.window_length[0] = fls_config_xl_window;
+		event->def_event.sample_count = 1;
 
-		if (sendevent && !fls_rfs_enqueue(&event)) {
+		if (sendevent && !fls_rfs_enqueue(event)) {
 			FLS_WARN("XL Event dropped!\n");
 			atomic_inc(&orig->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_XL_FAIL]);
 			atomic_inc(&reverse->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_XL_FAIL]);
-			spin_unlock_irqrestore(&event_lock, irqflags);
+			local_irq_restore(irqflags);
 			return;
 		}
 		FLS_TRACE("XL event enqueued: conn %p\n", conn);
@@ -255,24 +252,24 @@ void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_r
 
 		orig->stats.isd.sendevent = true;
 		reverse->stats.isd.sendevent = true;
-		spin_unlock_irqrestore(&event_lock, irqflags);
+		local_irq_restore(irqflags);
 		return;
 	}
 
-	event.def_event.sample_count = fls_config_sample_count;
+	event->def_event.sample_count = fls_config_sample_count;
 	for (i = 0; i < FLS_CONFIG_WINDOWS; i++) {
-		event.def_event.window_length[i] = fls_config_window_sz[i];
-		FLS_TRACE("def_event.window_length for %d window:%d\n", i, event.def_event.window_length[i]);
+		event->def_event.window_length[i] = fls_config_window_sz[i];
+		FLS_TRACE("def_event.window_length for %d window:%d\n", i, event->def_event.window_length[i]);
 	}
 
 	for (i = 0; i < fls_config_sample_count; i++) {
 		uint32_t j;
 
 		for (j = 0; j < FLS_CONFIG_WINDOWS; j++) {
-			FLS_TRACE("src_ip: %x dest_ip:%x src_port:%d dest_port;%d\n", event.orig_src_ip[0], event.orig_dest_ip[0], event.orig_src_port, event.orig_dest_port);
-			FLS_TRACE("ret_src_ip: %x ret_dest_ip:%x ret_src_port:%d ret_dest_port;%d\n", event.ret_src_ip[0], event.ret_dest_ip[0], event.ret_src_port, event.ret_dest_port);
+			FLS_TRACE("src_ip: %x dest_ip:%x src_port:%d dest_port;%d\n", event->orig_src_ip[0], event->orig_dest_ip[0], event->orig_src_port, event->orig_dest_port);
+			FLS_TRACE("ret_src_ip: %x ret_dest_ip:%x ret_src_port:%d ret_dest_port;%d\n", event->ret_src_ip[0], event->ret_dest_ip[0], event->ret_src_port, event->ret_dest_port);
 			FLS_TRACE("sample_count: %d window:%d\n", i, j);
-			fls_def_sensor_window_to_event_window(&orig->stats.isd.samples[i].window[j], &reverse->stats.isd.samples[i].window[j], &event.def_event.samples[i].window[j]);
+			fls_def_sensor_window_to_event_window(&orig->stats.isd.samples[i].window[j], &reverse->stats.isd.samples[i].window[j], &event->def_event.samples[i].window[j]);
 			orig->stats.isd.samples[i].window[j].open = true;
 			reverse->stats.isd.samples[i].window[j].open = true;
 		}
@@ -280,11 +277,11 @@ void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_r
 		reverse->stats.isd.samples[i].last_packet_time = 0;
 	}
 
-	if (!fls_rfs_enqueue(&event)) {
+	if (!fls_rfs_enqueue(event)) {
 		FLS_WARN("Event dropped!\n");
 		atomic_inc(&orig->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_DEF_FAIL]);
 		atomic_inc(&reverse->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_DEF_FAIL]);
-		spin_unlock_irqrestore(&event_lock, irqflags);
+		local_irq_restore(irqflags);
 		return;
 	}
 
@@ -292,5 +289,5 @@ void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_r
 	atomic_inc(&reverse->fls_conn_counters[FLS_CONN_RFS_EVENT_TYPE_DEF]);
 
 	FLS_TRACE("DEF event enqueued: conn %p type %d\n", conn, type);
-	spin_unlock_irqrestore(&event_lock, irqflags);
+	local_irq_restore(irqflags);
 }

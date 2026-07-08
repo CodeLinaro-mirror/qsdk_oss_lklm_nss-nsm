@@ -6,6 +6,7 @@
 #include <linux/types.h>
 #include <linux/ip.h>
 #include <linux/inet.h>
+#include <linux/percpu.h>
 #include <net/gro.h>
 
 #include "fls_conn.h"
@@ -17,7 +18,6 @@
 #define FLS_DEF_SENSOR_SAMPLE_LEN_DEF 0
 #define FLS_DEF_SENSOR_MAX_EVENTS_DEF -1
 #define FLS_DEF_SENSOR_DYNAMIC_SAMPLES_DEF true
-
 
 uint32_t fls_config_delay;
 uint32_t fls_config_window_sz[FLS_CONFIG_WINDOWS];
@@ -32,6 +32,7 @@ uint32_t fls_config_burst_threshold[FLS_CONFIG_WINDOWS];
 uint32_t fls_config_burst_short_intvl[FLS_CONFIG_WINDOWS];
 uint32_t fls_config_burst_long_intvl[FLS_CONFIG_WINDOWS];
 bool fls_config_dynamic_samples;
+struct fls_event __percpu *per_cpu_event;
 uint32_t fls_config_pkts_hwm;
 uint32_t fls_config_bytes_hwm;
 uint32_t fls_config_xxl_sz_threshold;
@@ -857,15 +858,26 @@ void fls_def_sensor_timer_init(struct fls_def_sensor_timers *timers)
 	atomic_inc(&cmn->reply->fls_conn_counters[FLS_CONN_TIMER_INIT]);
 }
 
+void fls_def_sensor_exit(void)
+{
+	free_percpu(per_cpu_event);
+	per_cpu_event = NULL;
+}
+
 bool fls_def_sensor_init(struct fls_sensor_manager *fsm)
 {
+	per_cpu_event = alloc_percpu(struct fls_event);
+	if (!per_cpu_event) {
+		pr_err("fls_def_sensor: failed to allocate per-cpu event buffer\n");
+		return false;
+	}
+
 	fls_config_delay = FLS_DEF_SENSOR_DELAY_DEF;
 	fls_config_max_events = FLS_DEF_SENSOR_MAX_EVENTS_DEF;
 	fls_config_dynamic_samples = FLS_DEF_SENSOR_DYNAMIC_SAMPLES_DEF;
 	fls_config_sample_count = FLS_CONFIG_MAX_SAMPLE_COUNT;
 	fls_config_bytes = 1;
 	fls_config_ipat = 1;
-
 	fls_config_stop_forever = 1;
 
 	fls_config_bytes_hwm = 0;
@@ -877,5 +889,11 @@ bool fls_def_sensor_init(struct fls_sensor_manager *fsm)
 	fls_config_xxl_window = 0;
 	fls_config_xl_window = 0;
 
-	return fls_sensor_manager_register(fsm, fls_def_sensor_packet_cb, NULL);
+	if (!fls_sensor_manager_register(fsm, fls_def_sensor_packet_cb, NULL)) {
+		free_percpu(per_cpu_event);
+		per_cpu_event = NULL;
+		return false;
+	}
+
+	return true;
 }
