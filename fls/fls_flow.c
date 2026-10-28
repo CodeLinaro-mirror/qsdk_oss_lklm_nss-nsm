@@ -374,15 +374,24 @@ int fls_flow_fill_tm_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tuple, 
 }
 
 /*
+ * Maximum conntrack entries collected per bucket per lock hold before
+ * processing them outside the lock.  Limits the time spent holding a
+ * bucket lock per pass.  Stack cost: 32 * 8 = 256 bytes.
+ */
+#define FLS_FLOW_BATCH_SIZE	32
+
+/*
  * fls_flow_push_stats_req_work
  *	Worker Function to Push Stats to Userspace Periodically
  */
 void fls_flow_push_stats_req_work(struct work_struct *work)
 {
-	int i;
+	int i, batch_count, j;
+	bool past_cursor;
 	struct nf_conn *ct;
+	struct nf_conntrack_tuple_hash *batch[FLS_FLOW_BATCH_SIZE];
 	struct nf_conn_acct *ct_acct;
-	struct nf_conntrack_tuple_hash *h;
+	struct nf_conntrack_tuple_hash *h, *cursor;
 	struct hlist_nulls_node *n;
 	struct nf_conntrack_tuple *tuple;
 	const struct nf_conntrack_l4proto *l4proto;
@@ -398,16 +407,72 @@ void fls_flow_push_stats_req_work(struct work_struct *work)
 	}
 
 	/*
-	 * Iterate through nf_conntrack entries
+	 * Iterate through nf_conntrack entries.  For each bucket, collect a
+	 * bounded batch of referenced entries while holding the bucket lock,
+	 * then process them all outside the lock.  If a bucket has more
+	 * eligible entries than FLS_FLOW_BATCH_SIZE, resume after a cursor
+	 * (the last collected entry's original-direction tuplehash pointer)
+	 * on the next lock acquisition.
+	 *
+	 * The cursor is a struct nf_conntrack_tuple_hash * rather than an
+	 * nf_conn * to avoid a false match on a same-bucket reply-direction
+	 * entry that resolves to the same ct via nf_ct_tuplehash_to_ctrack.
+	 * Holding nf_ct_get() on the cursor ct keeps the memory valid across
+	 * the unlock.  If the cursor entry is removed or moves to another
+	 * bucket during a resize, the scan exhausts the bucket without finding
+	 * it, batch_count stays zero, and the walk advances cleanly.
+	 *
+	 * nf_conntrack_lock() participates in the nf_conntrack_locks_all
+	 * serialisation protocol, so it blocks during any in-progress resize.
+	 * After each lock acquisition, nf_conntrack_htable_size is rechecked
+	 * under the lock: if a resize shrank the table below i since the last
+	 * unlock, the walk is aborted cleanly.  Entries that moved to new
+	 * buckets during a grow resize may be missed on this pass, which is
+	 * acceptable for periodic stats.
 	 */
-	for (i = 0; i < nf_conntrack_htable_size; i++) {
-		lockp = &nf_conntrack_locks[i % CONNTRACK_LOCKS];
-		spin_lock_bh(lockp);
+	i = 0;
+	cursor = NULL;
 
-		hlist_nulls_for_each_entry_safe(h, n, &nf_conntrack_hash[i], hnnode) {
+	while (true) {
+		past_cursor = (cursor == NULL);
+		batch_count = 0;
+		lockp = &nf_conntrack_locks[i % CONNTRACK_LOCKS];
+
+		/*
+		 * Use nf_conntrack_lock() so this walker participates in
+		 * the nf_conntrack_locks_all serialisation protocol
+		 * used by hash-resize and nf_ct_iterate_cleanup().
+		 */
+		local_bh_disable();
+		nf_conntrack_lock(lockp);
+
+		/*
+		 * A resize that shrank the table may have completed between
+		 * the previous unlock and this re-lock.  nf_conntrack_lock()
+		 * participates in the nf_conntrack_locks_all protocol, so any
+		 * resize that finished before we acquired the lock is fully
+		 * visible here.  Abort if i is now beyond the table boundary.
+		 */
+		if (i >= READ_ONCE(nf_conntrack_htable_size)) {
+			spin_unlock(lockp);
+			local_bh_enable();
+			if (cursor) {
+				nf_ct_put(nf_ct_tuplehash_to_ctrack(cursor));
+				cursor = NULL;
+			}
+			break;
+		}
+
+		hlist_nulls_for_each_entry(h, n, &nf_conntrack_hash[i], hnnode) {
 			ct = nf_ct_tuplehash_to_ctrack(h);
 			if (unlikely(!ct)) {
 				FLS_WARN("Unable to get nf_conn\n");
+				continue;
+			}
+
+			if (!past_cursor) {
+				if (h == cursor)
+					past_cursor = true;
 				continue;
 			}
 
@@ -415,9 +480,6 @@ void fls_flow_push_stats_req_work(struct work_struct *work)
 				continue;
 			}
 
-			/*
-			 * Skip dying connections
-			 */
 			if (nf_ct_is_dying(ct)) {
 				FLS_TRACE("Connection: %p is dying, skipping", ct);
 				continue;
@@ -435,91 +497,107 @@ void fls_flow_push_stats_req_work(struct work_struct *work)
 				continue;
 			}
 
-			/*
-			 * Take a reference on the conntrack entry to prevent it from being freed
-			 */
-			if (!refcount_inc_not_zero(&ct->ct_general.use)) {
-				FLS_WARN("Failed to get reference for connection: %p", ct);
-				continue;
-			}
-
 			if (!udp_clf_enabled) {
 				if (l4proto->l4proto != IPPROTO_TCP && l4proto->l4proto != IPPROTO_UDP) {
 					FLS_TRACE("Connection: %p isn't TCP or UDP", ct);
-					nf_ct_put(ct);
 					continue;
 				}
 			} else {
 				if (l4proto->l4proto != IPPROTO_UDP) {
 					FLS_TRACE("Connection: %p isn't UDP", ct);
-					nf_ct_put(ct);
 					continue;
 				}
 			}
 
-			ct_acct = nf_conn_acct_find(ct);
-			if (unlikely(!ct_acct)) {
+			if (unlikely(!nf_conn_acct_find(ct))) {
 				FLS_WARN("Unable to get stats for connection:%p \n", ct);
+				continue;
+			}
+
+			if (!refcount_inc_not_zero(&ct->ct_general.use)) {
+				FLS_WARN("Failed to get reference for connection: %p", ct);
+				continue;
+			}
+
+			batch[batch_count++] = h;
+			if (batch_count == FLS_FLOW_BATCH_SIZE) {
+				break;
+			}
+		}
+
+		spin_unlock(lockp);
+		local_bh_enable();
+
+		/*
+		 * Advance the cursor before processing the batch so the extra
+		 * reference is taken while all batch refs are still held.
+		 * The old cursor ref is no longer needed once we have moved past it.
+		 */
+		{
+			struct nf_conntrack_tuple_hash *old_cursor = cursor;
+
+			if (batch_count == FLS_FLOW_BATCH_SIZE) {
+				cursor = batch[batch_count - 1];
+				ct = nf_ct_tuplehash_to_ctrack(cursor);
+				/*
+				 * Already hold ref while put in the batch.
+				 */
+				refcount_inc(&ct->ct_general.use);
+			} else {
+				cursor = NULL;
+				i++;
+			}
+
+			if (old_cursor)
+				nf_ct_put(nf_ct_tuplehash_to_ctrack(old_cursor));
+		}
+
+		/*
+		 * Process the collected batch outside the bucket lock.
+		 * fls_flow_fill_tm_flow() can reach fls_flow_get_macaddr_ipv4()/
+		 * _ipv6() which acquires write_lock_bh(&tbl->lock) on the ARP/ND
+		 * neighbour table -- a lock the conntrack subsystem never takes
+		 * while holding a bucket lock.  All fields derived from 'ct'
+		 * (tuple, l4proto, ct_acct) remain stable for as long as the
+		 * reference is held.
+		 */
+		for (j = 0; j < batch_count; j++) {
+			ct = nf_ct_tuplehash_to_ctrack(batch[j]);
+
+			if (nf_ct_is_dying(ct)) {
 				nf_ct_put(ct);
 				continue;
 			}
 
-			/*
-			 * Release the conntrack bucket lock before calling the fill
-			 * functions below. fls_flow_fill_tm_flow() can reach
-			 * fls_flow_get_macaddr_ipv4()/_ipv6(), which call
-			 * ip_route_output()/dst_neigh_lookup() and, on a neighbour-cache
-			 * miss, __neigh_create() -- which takes the ARP/ND table's
-			 * write_lock_bh(&tbl->lock). Calling into that path while holding
-			 * the conntrack bucket lock imposes a lock-nesting order
-			 * (conntrack bucket lock -> neighbour table lock) that the
-			 * conntrack subsystem's own walkers never take and that this
-			 * code does not need. The reference held via
-			 * refcount_inc_not_zero() above keeps 'ct' (and the tuple/l4proto/
-			 * ct_acct derived from it) valid while the lock is dropped.
-			 *
-			 * The hlist_nulls iterator advances via the current entry's
-			 * next pointer once the loop body completes; entries added to or
-			 * removed from this bucket while the lock is released may be
-			 * missed or re-seen on this pass, which is acceptable for
-			 * periodic stats collection.
-			 */
-			spin_unlock_bh(lockp);
+			tuple = &ct->tuplehash[IP_CT_DIR_ORIGINAL].tuple;
+			l4proto = nf_ct_l4proto_find(nf_ct_protonum(ct));
+			ct_acct = nf_conn_acct_find(ct);
 
 			if (!udp_clf_enabled) {
 				if (!fls_flow_fill_tm_flow(ct, tuple, l4proto, ct_acct, &tm_flow)) {
 					FLS_WARN("Unable to get connection info:%p \n", ct);
 					nf_ct_put(ct);
-					spin_lock_bh(lockp);
 					continue;
 				}
 
 				if (!fls_chardev_enqueue(&tm_flow)) {
 					FLS_INFO("FTM_MSG Dropped");
-					nf_ct_put(ct);
-					spin_lock_bh(lockp);
-					continue;
 				}
 			} else {
 				if (!fls_flow_fill_udp_clf_flow(ct, tuple, l4proto, ct_acct, &udp_clf_flow)) {
 					FLS_WARN("Unable to get connection info:%p \n", ct);
 					nf_ct_put(ct);
-					spin_lock_bh(lockp);
 					continue;
 				}
 
 				if (!fls_chardev_enqueue(&udp_clf_flow)) {
 					FLS_INFO("FLS UDP_CLF MSG Dropped");
-					nf_ct_put(ct);
-					spin_lock_bh(lockp);
-					continue;
 				}
 			}
 
 			nf_ct_put(ct);
-			spin_lock_bh(lockp);
 		}
-		spin_unlock_bh(lockp);
+
 	}
 
 	/*
