@@ -9,6 +9,7 @@
 #include <net/gro.h>
 
 #include "fls_conn.h"
+#include "fls_compat.h"
 #include "fls_def_sensor.h"
 #include "fls_debug.h"
 #include "fls_event.h"
@@ -196,7 +197,7 @@ static void fls_def_sensor_window_close(struct fls_def_sensor_sample *sample, st
  * Traverses the skb to analyze its GRO fragments.
  * Calculates the minimum and maximum fragment sizes in the skb.
  */
-int fls_def_traverse_gro_skb(struct sk_buff *skb, struct fls_gro_frag_stats *gro_stats) {
+static int fls_def_traverse_gro_skb(struct sk_buff *skb, struct fls_gro_frag_stats *gro_stats) {
 	struct sk_buff *frag;
 	uint16_t min_frag_size = 0;
 	uint16_t max_frag_size = 0;
@@ -838,20 +839,17 @@ void fls_def_sensor_timer_init(struct fls_def_sensor_timers *timers)
 	/*
 	 * Initialize delay timer
 	 */
-	hrtimer_init(&timers->delay_timer->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	timers->delay_timer->timer.function = &fls_def_sensor_delay_timer_callback;
+	fls_hrtimer_setup(&timers->delay_timer->timer, &fls_def_sensor_delay_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	/*
 	 * Initialize standard window timer
 	 */
-	hrtimer_init(&timers->window_timer->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	timers->window_timer->timer.function = &fls_def_sensor_window_timer_callback;
+	fls_hrtimer_setup(&timers->window_timer->timer, &fls_def_sensor_window_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	/*
 	 * Initialize large window timer
 	 */
-	hrtimer_init(&timers->xl_xxl_timer->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	timers->xl_xxl_timer->timer.function = &fls_def_sensor_sample_timer_callback;
+	fls_hrtimer_setup(&timers->xl_xxl_timer->timer, &fls_def_sensor_sample_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	atomic_inc(&cmn->orig->fls_conn_counters[FLS_CONN_TIMER_INIT]);
 	atomic_inc(&cmn->reply->fls_conn_counters[FLS_CONN_TIMER_INIT]);

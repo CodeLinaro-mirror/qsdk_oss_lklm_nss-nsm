@@ -6,11 +6,21 @@
 #include "fls_debug.h"
 #include "fls_flow.h"
 #include "fls_stats.h"
+#include <linux/version.h>
 #ifndef FLS_LITE_ENABLE
 #include <ecm_ae_classifier_public.h>
 #endif
 #ifdef NSS_NSM_PPE_MODE
 #include "fls_ppe_event.h"
+#endif
+
+/*
+ * Sysctl handlers take a const ctl_table from kernel 6.11 onwards.
+ */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 11, 0)
+#define FLS_CTL_TABLE const struct ctl_table
+#else
+#define FLS_CTL_TABLE struct ctl_table
 #endif
 
 #define FLS_DEBUG_LEVEL_DEFAULT FLS_DEBUG_LEVEL_ERROR
@@ -59,7 +69,7 @@ static uint32_t fls_config_bool_max = 1;
  *	Recomputes the GCD-based timer tick counts and, on PPE builds,
  *	propagates the new window sizes to the PPE STC hardware.
  */
-static int fls_config_sample_timer_freq_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_sample_timer_freq_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 	uint32_t tmp_xl, tmp_xxl, tmp;
 
@@ -99,7 +109,7 @@ static int fls_config_sample_timer_freq_handler(struct ctl_table *table, int wri
  * fls_config_event_offset_handler()
  *	Handler for "event_offset" proc entry.
  */
-static int fls_config_event_offset_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_event_offset_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_douintvec(table, write, buffer, lenp, ppos);
 }
 
@@ -107,7 +117,7 @@ static int fls_config_event_offset_handler(struct ctl_table *table, int write, v
  * fls_config_max_events_handler()
  *	Handler for "max_events" proc entry.
  */
-static int fls_config_max_events_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_max_events_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 
 	ret = proc_dointvec(table, write, buffer, lenp, ppos);
@@ -131,7 +141,7 @@ static int fls_config_max_events_handler(struct ctl_table *table, int write, voi
  * fls_config_window_sz_handler()
  *	Handler for "window_sz" proc entry.
  */
-static int fls_config_window_sz_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_window_sz_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 
 	ret = proc_dointvec(table, write, buffer, lenp, ppos);
@@ -159,7 +169,7 @@ static int fls_config_window_sz_handler(struct ctl_table *table, int write, void
  * fls_config_burst_thresh_handler()
  *	Handler for "burst_thresh" proc entry.
  */
-static int fls_config_burst_thresh_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_burst_thresh_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 
 	ret = proc_dointvec(table, write, buffer, lenp, ppos);
@@ -174,7 +184,7 @@ static int fls_config_burst_thresh_handler(struct ctl_table *table, int write, v
  * fls_config_burst_short_intvl_handler()
  *	Handler for "burst_short_intvl" proc entry.
  */
-static int fls_config_burst_short_intvl_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_burst_short_intvl_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 
 	ret = proc_dointvec(table, write, buffer, lenp, ppos);
@@ -189,7 +199,7 @@ static int fls_config_burst_short_intvl_handler(struct ctl_table *table, int wri
  * fls_config_burst_long_intvl_handler()
  *	Handler for "burst_long_intvl" proc entry.
  */
-static int fls_config_burst_long_intvl_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_burst_long_intvl_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 
 	ret = proc_dointvec(table, write, buffer, lenp, ppos);
@@ -204,7 +214,7 @@ static int fls_config_burst_long_intvl_handler(struct ctl_table *table, int writ
  * fls_config_xxl_sz_threshold_handler()
  *	Handler for "xxl_sz_threshold" proc entry.
  */
-static int fls_config_xxl_sz_threshold_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_xxl_sz_threshold_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 
 	ret = proc_douintvec(table, write, buffer, lenp, ppos);
@@ -226,7 +236,7 @@ static int fls_config_xxl_sz_threshold_handler(struct ctl_table *table, int writ
  * fls_config_xxl_short_handler()
  *	Handler for "xxl_short" proc entry.
  */
-static int fls_config_xxl_short_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_xxl_short_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 
 	ret = proc_douintvec(table, write, buffer, lenp, ppos);
@@ -248,7 +258,7 @@ static int fls_config_xxl_short_handler(struct ctl_table *table, int write, void
  * fls_config_xxl_long_handler()
  *	Handler for "xxl_long" proc entry.
  */
-static int fls_config_xxl_long_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_xxl_long_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	int ret;
 
 	ret = proc_douintvec(table, write, buffer, lenp, ppos);
@@ -270,7 +280,7 @@ static int fls_config_xxl_long_handler(struct ctl_table *table, int write, void 
  * fls_config_conn_timeout_handler()
  *	Handler for "conn_timeout" proc entry.
  */
-static int fls_config_conn_timeout_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_conn_timeout_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_dointvec(table, write, buffer, lenp, ppos);
 }
 
@@ -278,7 +288,7 @@ static int fls_config_conn_timeout_handler(struct ctl_table *table, int write, v
  * fls_config_handler()
  *	Handler for "debug" proc entry.
  */
-static int fls_config_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_douintvec_minmax(table, write, buffer, lenp, ppos);
 }
 
@@ -286,7 +296,7 @@ static int fls_config_handler(struct ctl_table *table, int write, void __user *b
  * fls_config_sample_count_handler()
  *	Handler for "sample_count" proc entry.
  */
-static int fls_config_sample_count_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_sample_count_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_douintvec_minmax(table, write, buffer, lenp, ppos);
 }
 
@@ -294,7 +304,7 @@ static int fls_config_sample_count_handler(struct ctl_table *table, int write, v
  * fls_config_stats_bytes_en_handler()
  *	Handler for "stats_bytes_en" proc entry.
  */
-static int fls_config_stats_bytes_en_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_stats_bytes_en_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_douintvec_minmax(table, write, buffer, lenp, ppos);
 }
 
@@ -302,7 +312,7 @@ static int fls_config_stats_bytes_en_handler(struct ctl_table *table, int write,
  * fls_config_stats_ipat_en_handler()
  *	Handler for "stats_ipat_en" proc entry.
  */
-static int fls_config_stats_ipat_en_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_stats_ipat_en_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_douintvec_minmax(table, write, buffer, lenp, ppos);
 }
 
@@ -310,7 +320,7 @@ static int fls_config_stats_ipat_en_handler(struct ctl_table *table, int write, 
  * fls_config_stop_forever_handler()
  *	Handler for "stop_forever" proc entry.
  */
-static int fls_config_stop_forever_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_stop_forever_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_douintvec_minmax(table, write, buffer, lenp, ppos);
 }
 
@@ -318,7 +328,7 @@ static int fls_config_stop_forever_handler(struct ctl_table *table, int write, v
  * fls_config_ppe_stop_evict_handler()
  *	Handler for "ppe_stop_evict" proc entry.
  */
-static int fls_config_ppe_stop_evict_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_ppe_stop_evict_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_douintvec_minmax(table, write, buffer, lenp, ppos);
 }
 
@@ -326,7 +336,7 @@ static int fls_config_ppe_stop_evict_handler(struct ctl_table *table, int write,
  * fls_config_stats_burst_en_handler()
  *	Handler for "stats_burst_en" proc entry.
  */
-static int fls_config_stats_burst_en_handler(struct ctl_table *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
+static int fls_config_stats_burst_en_handler(FLS_CTL_TABLE *table, int write, void __user *buffer, size_t *lenp, loff_t *ppos) {
 	return proc_douintvec_minmax(table, write, buffer, lenp, ppos);
 }
 

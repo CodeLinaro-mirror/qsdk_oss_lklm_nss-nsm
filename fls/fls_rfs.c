@@ -100,7 +100,7 @@ void fls_rfs_clean_events(void)
 	spin_unlock_irqrestore(&event_log.read_lock, irqflags_read);
 }
 
-void fls_rfs_write(struct work_struct *work) {
+static void fls_rfs_write(struct work_struct *work) {
 	unsigned long irqflags;
 	unsigned budget = event_log.mask;
 

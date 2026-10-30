@@ -507,7 +507,7 @@ EXPORT_SYMBOL(fls_conn_delete);
  *	TODO : This function gets called only when flsp is running.
  *			Return true if atleast one connection is deleted.
  */
-bool fls_conn_delete_timeout(ktime_t now, s64 threshold) {
+static bool fls_conn_delete_timeout(ktime_t now, s64 threshold) {
 	struct fls_conn *cur;
 	struct fls_conn *tmp;
 	bool findtimeout = false;
@@ -556,7 +556,7 @@ bool fls_conn_delete_timeout(ktime_t now, s64 threshold) {
  *
  * The timers and the orig/reply flow pointers are left NULL; they are set up later.
  */
-struct fls_conn_cmn *fls_conn_alloc_cmn(void)
+static struct fls_conn_cmn *fls_conn_alloc_cmn(void)
 {
 	struct fls_conn_cmn *cmn;
 

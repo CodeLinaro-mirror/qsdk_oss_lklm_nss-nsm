@@ -108,7 +108,7 @@ static int fls_init_default(void)
 	return 0;
 }
 
-void __exit fls_exit(void)
+static void __exit fls_exit(void)
 {
 	fls_flow_deinit();
 	fls_config_deinit();
@@ -146,7 +146,7 @@ void __exit fls_exit(void)
 	}
 }
 
-int __init fls_init(void)
+static int __init fls_init(void)
 {
 	if (udp_clf_enabled) {
 		return fls_init_udp_clf();
