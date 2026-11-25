@@ -72,6 +72,7 @@ static int fls_init_default(void)
 		fls_config_deinit();
 		sfe_fls_unregister();
 		fls_conn_flush();
+		fls_def_sensor_exit();
 		fls_rfs_shutdown();
 		fls_conn_tracker_exit();
 		return -1;
@@ -83,6 +84,7 @@ static int fls_init_default(void)
 		fls_config_deinit();
 		sfe_fls_unregister();
 		fls_conn_flush();
+		fls_def_sensor_exit();
 		fls_rfs_shutdown();
 		fls_conn_tracker_exit();
 		return -1;
@@ -100,6 +102,7 @@ static int fls_init_default(void)
 		fls_config_deinit();
 		sfe_fls_unregister();
 		fls_conn_flush();
+		fls_def_sensor_exit();
 		fls_rfs_shutdown();
 		fls_conn_tracker_exit();
 		return -1;
@@ -136,6 +139,7 @@ static void __exit fls_exit(void)
 		/*
 		 * Shutdown rfs channel once all connections are flushed.
 		 */
+		fls_def_sensor_exit();
 		fls_rfs_shutdown();
 
 		/*

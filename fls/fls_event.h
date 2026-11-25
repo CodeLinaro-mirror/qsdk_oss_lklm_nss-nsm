@@ -16,4 +16,5 @@
 
 void fls_def_sensor_window_to_event_window(struct fls_def_sensor_window *orig_sw, struct fls_def_sensor_window *repl_sw, struct fls_def_event_window *ew);
 void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_rfs_event_types type);
+extern struct fls_event __percpu *per_cpu_event;
 #endif
