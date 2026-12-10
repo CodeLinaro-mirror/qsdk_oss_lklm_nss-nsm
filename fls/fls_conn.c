@@ -87,7 +87,8 @@ struct fls_conn *fls_conn_create_flow(uint8_t ip_version,
 								uint32_t *src_ip,
 								uint16_t src_port,
 								uint32_t *dest_ip,
-								uint16_t dest_port)
+								uint16_t dest_port,
+								int mode)
 {
 	struct fls_conn *connection;
 	uint32_t hash;
@@ -148,7 +149,7 @@ struct fls_conn *fls_conn_create_flow(uint8_t ip_version,
 	connection->dest_port = dest_port;
 	connection->hash = hash;
 	connection->flags = SFE_FLS_CONNECTION_FLAG_DEF_ENABLE;
-	connection->ae_mode = FLS_CONN_AE_MODE_SFE;
+	connection->ae_mode = mode;
 	connection->traffic_class = 0xFF;
 
 	connection->all_next = fct.all_connections_head;
@@ -179,6 +180,15 @@ struct fls_conn *fls_conn_create_flow(uint8_t ip_version,
 			connection, ip_version, protocol, src_ip, ntohs(src_port), dest_ip, ntohs(dest_port), fct.num_connections);
 	spin_unlock_bh(&fct.lock);
 	atomic_inc(&fct.fls_gbl_counters[FLS_GBL_ACTIVE_COUNT]);
+#ifdef NSS_NSM_PPE_MODE
+	if (connection->ae_mode == FLS_CONN_AE_MODE_PPE) {
+		atomic_inc(&fct.fls_gbl_counters[FLS_GBL_PPE_ACTIVE_COUNT]);
+	} else {
+		atomic_inc(&fct.fls_gbl_counters[FLS_GBL_SFE_ACTIVE_COUNT]);
+	}
+#else
+	atomic_inc(&fct.fls_gbl_counters[FLS_GBL_SFE_ACTIVE_COUNT]);
+#endif
 
 	return connection;
 }
@@ -198,6 +208,49 @@ uint8_t fls_conn_stats_update(void *connection, struct sk_buff *skb)
 EXPORT_SYMBOL(fls_conn_stats_update);
 
 /*
+ * fls_conn_lookup_locked()
+ *	Finds a connection in the hash table by 5-tuple; promotes it to
+ *	the bucket head on hit (move-to-front) and returns the entry.
+ *	Caller must hold fct.lock, and should keep holding it for as long
+ *	as it dereferences the returned connection, to avoid racing with
+ *	a concurrent fls_conn_delete().
+ */
+struct fls_conn *fls_conn_lookup_locked(uint8_t ip_version,
+								uint8_t protocol,
+								uint32_t *src_ip,
+								uint16_t src_port,
+								uint32_t *dest_ip,
+								uint16_t dest_port)
+{
+	uint32_t hash = fls_conn_get_connection_hash(ip_version, protocol, src_ip, src_port, dest_ip, dest_port);
+	struct fls_conn *connection;
+	struct fls_conn *hash_head;
+
+	connection = fct.hash[hash];
+	hash_head = connection;
+
+	while (connection) {
+		if (fls_conn_matches(connection, ip_version, protocol, src_ip, src_port, dest_ip, dest_port)) {
+			if(connection == hash_head) {
+				return connection;
+			}
+
+			connection->hash_prev->hash_next = connection->hash_next;
+			if(connection->hash_next)
+				connection->hash_next->hash_prev = connection->hash_prev;
+			connection->hash_prev = NULL;
+			connection->hash_next = hash_head;
+			hash_head->hash_prev = connection;
+			fct.hash[hash] = connection;
+			return connection;
+		}
+		connection = connection->hash_next;
+	}
+
+	return NULL;
+}
+
+/*
  * fls_conn_lookup()
  *	Finds a connection in the hash table by 5-tuple; promotes it to
  *	the bucket head on hit (move-to-front) and returns the entry.
@@ -209,36 +262,12 @@ struct fls_conn *fls_conn_lookup(uint8_t ip_version,
 								uint32_t *dest_ip,
 								uint16_t dest_port)
 {
-	uint32_t hash = fls_conn_get_connection_hash(ip_version, protocol, src_ip, src_port, dest_ip, dest_port);
 	struct fls_conn *connection;
-	struct fls_conn *hash_head;
 
 	spin_lock_bh(&fct.lock);
-	connection = fct.hash[hash];
-	hash_head = connection;
-
-	while (connection) {
-		if (fls_conn_matches(connection, ip_version, protocol, src_ip, src_port, dest_ip, dest_port)) {
-			if(connection == hash_head) {
-				spin_unlock_bh(&fct.lock);
-				return connection;
-			}
-
-			connection->hash_prev->hash_next = connection->hash_next;
-			if(connection->hash_next)
-				connection->hash_next->hash_prev = connection->hash_prev;
-			connection->hash_prev = NULL;
-			connection->hash_next = hash_head;
-			hash_head->hash_prev = connection;
-			fct.hash[hash] = connection;
-			spin_unlock_bh(&fct.lock);
-			return connection;
-		}
-		connection = connection->hash_next;
-	}
-
+	connection = fls_conn_lookup_locked(ip_version, protocol, src_ip, src_port, dest_ip, dest_port);
 	spin_unlock_bh(&fct.lock);
-	return NULL;
+	return connection;
 }
 EXPORT_SYMBOL(fls_conn_lookup);
 
@@ -420,6 +449,15 @@ static void fls_conn_delete_internal(void *conn)
 	FLS_WARN("Deleting fls_conn: %p ip_version=%u, protocol=%u, src_ip=%pI4, src_port=%u, dest_ip=%pI4, dest_port=%u, current connections: %u\n",
 			connection, connection->ip_version, connection->protocol, connection->src_ip, ntohs(connection->src_port), connection->dest_ip, ntohs(connection->dest_port), fct.num_connections);
 	atomic_dec(&fct.fls_gbl_counters[FLS_GBL_ACTIVE_COUNT]);
+#ifdef NSS_NSM_PPE_MODE
+	if (connection->ae_mode == FLS_CONN_AE_MODE_PPE) {
+		atomic_dec(&fct.fls_gbl_counters[FLS_GBL_PPE_ACTIVE_COUNT]);
+	} else {
+		atomic_dec(&fct.fls_gbl_counters[FLS_GBL_SFE_ACTIVE_COUNT]);
+	}
+#else
+	atomic_dec(&fct.fls_gbl_counters[FLS_GBL_SFE_ACTIVE_COUNT]);
+#endif
 
 	/*
 	 * Free after list/hash removal
@@ -466,33 +504,42 @@ EXPORT_SYMBOL(fls_conn_delete);
 /*
  * fls_conn_delete_timeout()
  *	Delete all timeout connection.
- *	TODO : 1. This function gets called only when flsp is running.
+ *	TODO : This function gets called only when flsp is running.
  *			Return true if atleast one connection is deleted.
- *			2. Connection lookup should happen within spin_lock .
- *			3. Add error check for all_connections_head being NULL.
  */
-bool fls_conn_delete_timeout(ktime_t now, s64 threshold) {
-	struct fls_conn *cur = fct.all_connections_head;
+static bool fls_conn_delete_timeout(ktime_t now, s64 threshold) {
+	struct fls_conn *cur;
 	struct fls_conn *tmp;
 	bool findtimeout = false;
 	int32_t abs_diff;
+	ktime_t oldest;
 
-	ktime_t oldest = cur->last_ts;
+	spin_lock_bh(&(fct.lock));
+
+	cur = fct.all_connections_head;
+	if (!cur) {
+		spin_unlock_bh(&(fct.lock));
+		return false;
+	}
+
+	oldest = cur->last_ts;
 	cur = cur->all_next;
 	while(cur) {
-		if(!cur->externalrule)
-			continue;
 		tmp = cur->all_next;
+		if(!cur->externalrule) {
+			cur = tmp;
+			continue;
+		}
 		oldest = ktime_compare(oldest, cur->last_ts) == 1? cur->last_ts:oldest;
 		abs_diff = ktime_to_ms(ktime_sub(now, cur->last_ts));
 		if(abs_diff / 1000 > threshold) {
 			findtimeout = true;
-			spin_lock_bh(&(fct.lock));
 			fls_conn_delete_internal(cur);
-			spin_unlock_bh(&(fct.lock));
 		}
 		cur = tmp;
 	}
+
+	spin_unlock_bh(&(fct.lock));
 
 	if(!findtimeout)
 		FLS_ERROR("FID: Cannot find old enough connections for reply, \
@@ -500,7 +547,7 @@ bool fls_conn_delete_timeout(ktime_t now, s64 threshold) {
 				(Try increase timeout value \
 				 echo xx(seconds) > /proc/sys/net/fls/conn_timeout\n", oldest);
 
-	return false;
+	return findtimeout;
 }
 
 /*
@@ -509,7 +556,7 @@ bool fls_conn_delete_timeout(ktime_t now, s64 threshold) {
  *
  * The timers and the orig/reply flow pointers are left NULL; they are set up later.
  */
-struct fls_conn_cmn *fls_conn_alloc_cmn(void)
+static struct fls_conn_cmn *fls_conn_alloc_cmn(void)
 {
 	struct fls_conn_cmn *cmn;
 
@@ -524,6 +571,8 @@ struct fls_conn_cmn *fls_conn_alloc_cmn(void)
 	cmn->orig = NULL;
 	cmn->reply = NULL;
 
+	atomic_set(&cmn->xl_xxl_count, 0);
+	cmn->rt_flags = FLS_DEF_SENSOR_WINDOW_FLAG_MD;
 	return cmn;
 }
 
@@ -537,35 +586,41 @@ struct fls_conn *fls_conn_create_bidiflow(uint8_t ip_version,
 						uint16_t orig_src_port,
 						uint32_t *orig_dest_ip,
 						uint16_t orig_dest_port,
-						bool isexternal, ktime_t last_ts) {
+						bool isexternal, ktime_t last_ts, int mode) {
 	struct fls_conn *orig;
 	struct fls_conn *reply;
 	struct fls_conn_cmn *cmn;
 
-	FLS_INFO("Creating fls_conn bidirectional flow: ip_version=%u, protocol=%u, orig_src_ip=%pI4, orig_src_port=%u, orig_dest_ip=%pI4, orig_dest_port=%u\n",
-			ip_version, protocol, orig_src_ip, ntohs(orig_src_port), orig_dest_ip, ntohs(orig_dest_port));
+	FLS_INFO("Creating fls_conn bidirectional flow: ip_version=%u, protocol=%u, orig_src_ip=%pI4, orig_src_port=%u, orig_dest_ip=%pI4, orig_dest_port=%u, mode=%d\n",
+			ip_version, protocol, orig_src_ip, ntohs(orig_src_port), orig_dest_ip, ntohs(orig_dest_port), mode);
 
 	cmn = fls_conn_alloc_cmn();
 	if (!cmn) {
+		FLS_TRACE("connection allocation failed\n");
 		return NULL;
 	}
 
-	orig = fls_conn_create_flow(ip_version, protocol, orig_src_ip, orig_src_port, orig_dest_ip, orig_dest_port);
+	orig = fls_conn_create_flow(ip_version, protocol, orig_src_ip, orig_src_port, orig_dest_ip, orig_dest_port, mode);
 	if (!orig && !isexternal) {
 		fls_conn_free_cmn(cmn);
 		return NULL;
 	}
 
+	/*
+	 * FLSP path: only reached for external connections (isexternal is true),
+	 * since the !isexternal case returns above. Reclaim timed out
+	 * connections and retry once.
+	 */
 	if (!orig) {
 		if (fls_conn_delete_timeout(last_ts, fls_conn_timeout)) {
-			orig = fls_conn_create_flow(ip_version, protocol, orig_src_ip, orig_src_port, orig_dest_ip, orig_dest_port);
+			orig = fls_conn_create_flow(ip_version, protocol, orig_src_ip, orig_src_port, orig_dest_ip, orig_dest_port, mode);
 			if (!orig) {
-				FLS_ERROR("Failed to create orig flow after timeout cleanup\n");
+				FLS_TRACE("Failed to create orig flow after timeout cleanup\n");
 				fls_conn_free_cmn(cmn);
 				return NULL;
 			}
 		} else {
-			FLS_ERROR("Failed to create orig flow: no timeout connections to clean\n");
+			FLS_TRACE("Failed to create orig flow: no timeout connections to clean\n");
 			fls_conn_free_cmn(cmn);
 			return NULL;
 		}
@@ -573,20 +628,26 @@ struct fls_conn *fls_conn_create_bidiflow(uint8_t ip_version,
 
 	orig->last_ts = last_ts;
 
-	reply = fls_conn_create_flow(ip_version, protocol, orig_dest_ip, orig_dest_port, orig_src_ip, orig_src_port);
+	reply = fls_conn_create_flow(ip_version, protocol, orig_dest_ip, orig_dest_port, orig_src_ip, orig_src_port, mode);
 	if (!reply && !isexternal) {
 		spin_lock_bh(&fct.lock);
 		fls_conn_delete_internal(orig);
 		fls_conn_free_cmn(cmn);
 		spin_unlock_bh(&fct.lock);
+		FLS_TRACE("conn_create_flow failed\n");
 		return NULL;
 	}
 
+	/*
+	 * FLSP path: only reached for external connections (isexternal is true),
+	 * since the !isexternal case returns above. Reclaim timed out
+	 * connections and retry once.
+	 */
 	if (!reply) {
 		if (fls_conn_delete_timeout(last_ts, fls_conn_timeout)) {
-			reply = fls_conn_create_flow(ip_version, protocol, orig_dest_ip, orig_dest_port, orig_src_ip, orig_src_port);
+			reply = fls_conn_create_flow(ip_version, protocol, orig_dest_ip, orig_dest_port, orig_src_ip, orig_src_port, mode);
 			if (!reply) {
-				FLS_ERROR("FLS create reply flow failed, now free common stats");
+				FLS_TRACE("FLS create reply flow failed, now free common stats");
 				spin_lock_bh(&fct.lock);
 				fls_conn_delete_internal(orig);
 				fls_conn_free_cmn(cmn);
@@ -594,7 +655,7 @@ struct fls_conn *fls_conn_create_bidiflow(uint8_t ip_version,
 				return NULL;
 			}
 		} else {
-			FLS_ERROR("FLS create reply flow failed, now free common stats");
+			FLS_TRACE("FLS create reply flow failed, now free common stats");
 			spin_lock_bh(&fct.lock);
 			fls_conn_delete_internal(orig);
 			fls_conn_free_cmn(cmn);
@@ -606,7 +667,7 @@ struct fls_conn *fls_conn_create_bidiflow(uint8_t ip_version,
 	reply->last_ts = last_ts;
 
 	if (isexternal)
-		FLS_INFO("FID: creating fls %sconnection.", isexternal?"external ":"");
+		FLS_TRACE("FID: creating fls %sconnection.", isexternal?"external ":"");
 
 	orig->externalrule = isexternal;
 	reply->externalrule = isexternal;
@@ -616,6 +677,12 @@ struct fls_conn *fls_conn_create_bidiflow(uint8_t ip_version,
 	orig->dir = FLS_CONN_DIRECTION_ORIG;
 	reply->dir = FLS_CONN_DIRECTION_RET;
 
+	/*
+	 * Link cmn to orig/reply before initializing timers so that a
+	 * timer-init failure below is cleaned up by fls_conn_delete_internal()
+	 * (via fls_conn_free_cmn()), since both orig->cmn and reply->cmn point
+	 * at it. Do not free cmn again here.
+	 */
 	cmn->orig = orig;
 	cmn->reply = reply;
 	orig->cmn = cmn;
@@ -625,6 +692,7 @@ struct fls_conn *fls_conn_create_bidiflow(uint8_t ip_version,
 	 * Initialize event timers for common data
 	 */
 	if (orig->ae_mode == FLS_CONN_AE_MODE_SFE) {
+		FLS_TRACE("timer init\n");
 		if (!fls_conn_init_timers(cmn)) {
 			/*
 			 * cmn is shared between orig and reply; the first
@@ -642,6 +710,7 @@ struct fls_conn *fls_conn_create_bidiflow(uint8_t ip_version,
 		fls_def_sensor_timer_init(cmn->timers);
 	}
 
+	FLS_TRACE("orig: %p reply:%p\n", orig, reply);
 	return orig;
 }
 
@@ -661,14 +730,14 @@ void fls_conn_create(uint8_t ip_version,
 	struct fls_conn *orig;
 
 	orig = fls_conn_create_bidiflow(ip_version,
-						protocol,
-						orig_src_ip,
-						orig_src_port,
-						orig_dest_ip,
-						orig_dest_port,
-						false, 0);
+					protocol,
+					orig_src_ip,
+					orig_src_port,
+					orig_dest_ip,
+					orig_dest_port,
+					false, 0, FLS_CONN_AE_MODE_SFE);
 
-	if(orig) {
+	if (orig) {
 		*orig_conn = orig;
 		*repl_conn = orig->reverse;
 		return;
@@ -679,6 +748,53 @@ void fls_conn_create(uint8_t ip_version,
 
 }
 EXPORT_SYMBOL(fls_conn_create);
+
+#ifdef NSS_NSM_PPE_MODE
+/*
+ * fls_conn_ppe_create()
+ *	Creates a bidirectional connection for PPE STC mode
+ *	in the connection database.
+ */
+void fls_conn_ppe_create(uint8_t ip_version,
+					uint8_t protocol,
+					uint32_t *orig_src_ip,
+					uint16_t orig_src_port,
+					uint32_t *orig_dest_ip,
+					uint16_t orig_dest_port,
+					void **orig_conn,
+					void **repl_conn)
+{
+	struct fls_conn *orig;
+	uint32_t host_src_ip[4] = {
+		ntohl(orig_src_ip[0]), ntohl(orig_src_ip[1]),
+		ntohl(orig_src_ip[2]), ntohl(orig_src_ip[3])
+	};
+	uint32_t host_dest_ip[4] = {
+		ntohl(orig_dest_ip[0]), ntohl(orig_dest_ip[1]),
+		ntohl(orig_dest_ip[2]), ntohl(orig_dest_ip[3])
+	};
+	uint16_t host_src_port = ntohs(orig_src_port);
+	uint16_t host_dest_port = ntohs(orig_dest_port);
+
+	orig = fls_conn_create_bidiflow(ip_version,
+					protocol,
+					host_src_ip,
+					host_src_port,
+					host_dest_ip,
+					host_dest_port,
+					false, 0, FLS_CONN_AE_MODE_PPE);
+
+	if (orig) {
+		*orig_conn = orig;
+		*repl_conn = orig->reverse;
+		return;
+	}
+
+	*orig_conn = NULL;
+	*repl_conn = NULL;
+}
+EXPORT_SYMBOL(fls_conn_ppe_create);
+#endif /* NSS_NSM_PPE_MODE */
 
 /*
  * fls_conn_tracker_init()

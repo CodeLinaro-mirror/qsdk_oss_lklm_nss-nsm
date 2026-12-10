@@ -18,6 +18,6 @@
 
 
 void fls_config_deinit(void);
-void fls_config_init(void);
+bool fls_config_init(void);
 
 #endif /* __FLS_CONFIG_H */

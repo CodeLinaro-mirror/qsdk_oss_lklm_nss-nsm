@@ -6,17 +6,19 @@
 #include <linux/types.h>
 #include <linux/ip.h>
 #include <linux/inet.h>
+#include <linux/percpu.h>
 #include <net/gro.h>
 
 #include "fls_conn.h"
+#include "fls_compat.h"
 #include "fls_def_sensor.h"
 #include "fls_debug.h"
+#include "fls_event.h"
 
 #define FLS_DEF_SENSOR_DELAY_DEF 0
 #define FLS_DEF_SENSOR_SAMPLE_LEN_DEF 0
 #define FLS_DEF_SENSOR_MAX_EVENTS_DEF -1
 #define FLS_DEF_SENSOR_DYNAMIC_SAMPLES_DEF true
-
 
 uint32_t fls_config_delay;
 uint32_t fls_config_window_sz[FLS_CONFIG_WINDOWS];
@@ -25,12 +27,13 @@ uint32_t fls_config_sample_count;
 uint32_t fls_config_bytes;
 uint32_t fls_config_ipat;
 uint32_t fls_config_stop_forever;
+uint32_t fls_config_ppe_stop_evict;
 uint32_t fls_config_burst;
 uint32_t fls_config_burst_threshold[FLS_CONFIG_WINDOWS];
 uint32_t fls_config_burst_short_intvl[FLS_CONFIG_WINDOWS];
 uint32_t fls_config_burst_long_intvl[FLS_CONFIG_WINDOWS];
 bool fls_config_dynamic_samples;
-static struct fls_event event;
+struct fls_event __percpu *per_cpu_event;
 uint32_t fls_config_pkts_hwm;
 uint32_t fls_config_bytes_hwm;
 uint32_t fls_config_xxl_sz_threshold;
@@ -40,219 +43,6 @@ uint32_t fls_config_xxl_window;
 uint32_t fls_config_xl_window;
 uint32_t fls_config_sample_freq;
 struct hrtimer global_timer;
-
-static void fls_def_sensor_window_to_event_window(struct fls_def_sensor_window *orig_sw, struct fls_def_sensor_window *repl_sw, struct fls_def_event_window *ew)
-{
-		ew->orig_packets = orig_sw->packets;
-		ew->orig_bytes = orig_sw->bytes;
-		ew->orig_bytes_min = orig_sw->bytes_min;
-		ew->orig_bytes_max = orig_sw->bytes_max;
-		ew->orig_delta_sum = orig_sw->delta_sum;
-		ew->orig_delta_min = orig_sw->delta_min;
-		ew->orig_delta_max = orig_sw->delta_max;
-		ew->orig_bursts = orig_sw->bursts;
-		ew->orig_burst_sz_sum = orig_sw->burst_sz_sum;
-		ew->orig_burst_sz_min = orig_sw->burst_sz_min;
-		ew->orig_burst_sz_max = orig_sw->burst_sz_max;
-		ew->orig_burst_dur_sum = orig_sw->burst_dur_sum;
-		ew->orig_burst_dur_min = orig_sw->burst_dur_min;
-		ew->orig_burst_dur_max = orig_sw->burst_dur_max;
-
-		orig_sw->packets = 0;
-		orig_sw->bytes = 0;
-		orig_sw->bytes_min = 0;
-		orig_sw->bytes_max = 0;
-		orig_sw->delta_sum = 0;
-		orig_sw->delta_min = 0;
-		orig_sw->delta_max = 0;
-		orig_sw->bursts = 0;
-		orig_sw->burst_sz_sum = 0;
-		orig_sw->burst_sz_min = 0;
-		orig_sw->burst_sz_max = 0;
-		orig_sw->burst_dur_sum = 0;
-		orig_sw->burst_dur_min = 0;
-		orig_sw->burst_dur_max = 0;
-
-		ew->ret_packets = repl_sw->packets;
-		ew->ret_bytes = repl_sw->bytes;
-		ew->ret_bytes_min = repl_sw->bytes_min;
-		ew->ret_bytes_max = repl_sw->bytes_max;
-		ew->ret_delta_sum = repl_sw->delta_sum;
-		ew->ret_delta_min = repl_sw->delta_min;
-		ew->ret_delta_max = repl_sw->delta_max;
-		ew->ret_bursts = repl_sw->bursts;
-		ew->ret_burst_sz_sum = repl_sw->burst_sz_sum;
-		ew->ret_burst_sz_min = repl_sw->burst_sz_min;
-		ew->ret_burst_sz_max = repl_sw->burst_sz_max;
-		ew->ret_burst_dur_sum = repl_sw->burst_dur_sum;
-		ew->ret_burst_dur_min = repl_sw->burst_dur_min;
-		ew->ret_burst_dur_max = repl_sw->burst_dur_max;
-
-		repl_sw->packets = 0;
-		repl_sw->bytes = 0;
-		repl_sw->bytes_min = 0;
-		repl_sw->bytes_max = 0;
-		repl_sw->delta_sum = 0;
-		repl_sw->delta_min = 0;
-		repl_sw->delta_max = 0;
-		repl_sw->bursts = 0;
-		repl_sw->burst_sz_sum = 0;
-		repl_sw->burst_sz_min = 0;
-		repl_sw->burst_sz_max = 0;
-		repl_sw->burst_dur_sum = 0;
-		repl_sw->burst_dur_min = 0;
-		repl_sw->burst_dur_max = 0;
-}
-
-/*
- * fls_def_sensor_event_create
- * 	conn: connection which event will be created upon.
- *	time: timestamp.
- * 	isXXL: Event is a X large Large window event.
- * 	isXL: Event is a X large window event.
- */
-static void fls_def_sensor_event_create(struct fls_conn *conn, ktime_t time, enum fls_rfs_event_types type)
-{
-	bool sendevent = conn->stats.isd.sendevent;
-	uint32_t i;
-	struct fls_conn *orig;
-	struct fls_conn *reverse;
-
-	if (!conn->reverse) {
-		FLS_WARN("%p cannot create event for unidirectional flow.", conn);
-		atomic_inc(&conn->fls_conn_exception_counters[FLS_CONN_EXCEPTION_CANNOT_CREATE_EVENT_UNIDIR_FLOW]);
-		return;
-	}
-
-	if (conn->dir == FLS_CONN_DIRECTION_ORIG) {
-		orig = conn;
-		reverse = conn->reverse;
-	} else {
-		orig = conn->reverse;
-		reverse = conn;
-	}
-
-	event.event_type = type;
-
-	event.dir = 0xEB;
-	event.ip_version = conn->ip_version;
-	event.protocol = conn->protocol;
-
-	event.orig_src_port = orig->src_port;
-	event.orig_dest_port = orig->dest_port;
-	event.orig_src_ip[0] = orig->src_ip[0];
-	event.orig_src_ip[1] = orig->src_ip[1];
-	event.orig_src_ip[2] = orig->src_ip[2];
-	event.orig_src_ip[3] = orig->src_ip[3];
-	event.orig_dest_ip[0] = orig->dest_ip[0];
-	event.orig_dest_ip[1] = orig->dest_ip[1];
-	event.orig_dest_ip[2] = orig->dest_ip[2];
-	event.orig_dest_ip[3] = orig->dest_ip[3];
-
-	event.ret_src_port = reverse->src_port;
-	event.ret_dest_port = reverse->dest_port;
-	event.ret_src_ip[0] = reverse->src_ip[0];
-	event.ret_src_ip[1] = reverse->src_ip[1];
-	event.ret_src_ip[2] = reverse->src_ip[2];
-	event.ret_src_ip[3] = reverse->src_ip[3];
-	event.ret_dest_ip[0] = reverse->dest_ip[0];
-	event.ret_dest_ip[1] = reverse->dest_ip[1];
-	event.ret_dest_ip[2] = reverse->dest_ip[2];
-	event.ret_dest_ip[3] = reverse->dest_ip[3];
-	event.timestamp = time;
-
-	if (type == FLS_RFS_EVENT_TYPE_XXL) {
-		FLS_TRACE("%px: %sEnqueue XXL event\n", conn, sendevent? "":"Skip ");
-
-		/*
-		 * sample[0].window[0] contains large window data.
-		 * window will be closed until next sample starts.
-		 */
-		fls_def_sensor_window_to_event_window(&orig->stats.isd.xxl_sample.window[FLS_DEF_SENSOR_WINDOW_LG], &reverse->stats.isd.xxl_sample.window[FLS_DEF_SENSOR_WINDOW_LG],&event.def_event.samples[0].window[0]);
-
-		orig->stats.isd.xxl_sample.last_packet_time = 0;
-		reverse->stats.isd.xxl_sample.last_packet_time = 0;
-
-		//Reset the start time for the next XXL event.
-		orig->stats.isd.xxl_sample.sample_start_time = time;
-		reverse->stats.isd.xxl_sample.sample_start_time = time;
-
-		event.def_event.window_length[0] = fls_config_xxl_window;
-		event.def_event.sample_count = 1;
-
-		if (sendevent && !fls_rfs_enqueue(&event)) {
-			FLS_WARN("XXL Event dropped!\n");
-			atomic_inc(&orig->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_XXL_FAIL]);
-			atomic_inc(&reverse->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_XXL_FAIL]);
-		} else if (sendevent) {
-			atomic_inc(&orig->fls_conn_counters[FLS_CONN_RFS_ENQUEUE_XXL]);
-			atomic_inc(&reverse->fls_conn_counters[FLS_CONN_RFS_ENQUEUE_XXL]);
-		}
-
-		// enable sendevent for XXL only.
-		orig->stats.isd.sendevent = true;
-		reverse->stats.isd.sendevent = true;
-		return;
-	}
-
-	if (type == FLS_RFS_EVENT_TYPE_XL) {
-		FLS_TRACE("%px: %sEnqueue XL event\n", conn, sendevent? "":"Skip ");
-
-		/*
-		 * sample[0].window[0] contains large window data.
-		 * window will be closed until next sample starts.
-		 */
-		fls_def_sensor_window_to_event_window(&orig->stats.isd.xl_sample.window[FLS_DEF_SENSOR_WINDOW_LG], &reverse->stats.isd.xl_sample.window[FLS_DEF_SENSOR_WINDOW_LG],&event.def_event.samples[0].window[0]);
-
-		orig->stats.isd.xl_sample.last_packet_time = 0;
-		reverse->stats.isd.xl_sample.last_packet_time = 0;
-
-		orig->stats.isd.xl_sample.sample_start_time = time;
-		reverse->stats.isd.xl_sample.sample_start_time = time;
-
-		event.def_event.window_length[0] = fls_config_xl_window;
-		event.def_event.sample_count = 1;
-
-		if (sendevent && !fls_rfs_enqueue(&event)) {
-			FLS_WARN("XL Event dropped!\n");
-			atomic_inc(&orig->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_XL_FAIL]);
-			atomic_inc(&reverse->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_XL_FAIL]);
-		} else if (sendevent) {
-			atomic_inc(&orig->fls_conn_counters[FLS_CONN_RFS_ENQUEUE_XL]);
-			atomic_inc(&reverse->fls_conn_counters[FLS_CONN_RFS_ENQUEUE_XL]);
-		}
-
-		orig->stats.isd.sendevent = true;
-		reverse->stats.isd.sendevent = true;
-		return;
-	}
-
-	event.def_event.sample_count = fls_config_sample_count;
-	for (i = 0; i < FLS_CONFIG_WINDOWS; i++) {
-		event.def_event.window_length[i] = fls_config_window_sz[i];
-	}
-
-	for (i = 0; i < fls_config_sample_count; i++) {
-		uint32_t j;
-
-		for (j = 0; j < FLS_CONFIG_WINDOWS; j++) {
-			fls_def_sensor_window_to_event_window(&orig->stats.isd.samples[i].window[j], &reverse->stats.isd.samples[i].window[j], &event.def_event.samples[i].window[j]);
-			orig->stats.isd.samples[i].window[j].open = true;
-			reverse->stats.isd.samples[i].window[j].open = true;
-		}
-		orig->stats.isd.samples[i].last_packet_time = 0;
-		reverse->stats.isd.samples[i].last_packet_time = 0;
-	}
-
-	if (!fls_rfs_enqueue(&event)) {
-		FLS_WARN("Event dropped!\n");
-		atomic_inc(&orig->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_DEF_FAIL]);
-		atomic_inc(&reverse->fls_conn_exception_counters[FLS_CONN_EXCEPTION_RFS_ENQUEUE_DEF_FAIL]);
-	} else {
-		atomic_inc(&orig->fls_conn_counters[FLS_CONN_RFS_EVENT_TYPE_DEF]);
-		atomic_inc(&reverse->fls_conn_counters[FLS_CONN_RFS_EVENT_TYPE_DEF]);
-	}
-}
 
 static void fls_def_sensor_bytes_record(struct fls_def_sensor_sample *sample, uint32_t bytes, struct fls_gro_frag_stats gro_stats)
 {
@@ -408,7 +198,7 @@ static void fls_def_sensor_window_close(struct fls_def_sensor_sample *sample, st
  * Traverses the skb to analyze its GRO fragments.
  * Calculates the minimum and maximum fragment sizes in the skb.
  */
-int fls_def_traverse_gro_skb(struct sk_buff *skb, struct fls_gro_frag_stats *gro_stats) {
+static int fls_def_traverse_gro_skb(struct sk_buff *skb, struct fls_gro_frag_stats *gro_stats) {
 	struct sk_buff *frag;
 	uint16_t min_frag_size = 0;
 	uint16_t max_frag_size = 0;
@@ -784,7 +574,7 @@ static enum hrtimer_restart fls_def_sensor_sample_timer_callback(struct hrtimer 
 		}
 
 		now = ktime_get_boottime();
-		FLS_WARN("%p Create XXL event, t = %lld, [%pI4:%hu -> %pI4:%hu] IP Header[proto = %u]", cmn->orig, now,
+		FLS_TRACE("%p Create XXL event, t = %lld, [%pI4:%hu -> %pI4:%hu] IP Header[proto = %u]", cmn->orig, now,
 			cmn->orig->src_ip, ntohs(cmn->orig->src_port), cmn->orig->dest_ip, ntohs(cmn->orig->dest_port),
 			cmn->orig->protocol);
 		fls_def_sensor_event_create(cmn->orig, now, FLS_RFS_EVENT_TYPE_XXL);
@@ -1050,34 +840,42 @@ void fls_def_sensor_timer_init(struct fls_def_sensor_timers *timers)
 	/*
 	 * Initialize delay timer
 	 */
-	hrtimer_init(&timers->delay_timer->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	timers->delay_timer->timer.function = &fls_def_sensor_delay_timer_callback;
+	fls_hrtimer_setup(&timers->delay_timer->timer, &fls_def_sensor_delay_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	/*
 	 * Initialize standard window timer
 	 */
-	hrtimer_init(&timers->window_timer->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	timers->window_timer->timer.function = &fls_def_sensor_window_timer_callback;
+	fls_hrtimer_setup(&timers->window_timer->timer, &fls_def_sensor_window_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	/*
 	 * Initialize large window timer
 	 */
-	hrtimer_init(&timers->xl_xxl_timer->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	timers->xl_xxl_timer->timer.function = &fls_def_sensor_sample_timer_callback;
+	fls_hrtimer_setup(&timers->xl_xxl_timer->timer, &fls_def_sensor_sample_timer_callback, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	atomic_inc(&cmn->orig->fls_conn_counters[FLS_CONN_TIMER_INIT]);
 	atomic_inc(&cmn->reply->fls_conn_counters[FLS_CONN_TIMER_INIT]);
 }
 
+void fls_def_sensor_exit(void)
+{
+	free_percpu(per_cpu_event);
+	per_cpu_event = NULL;
+}
+
 bool fls_def_sensor_init(struct fls_sensor_manager *fsm)
 {
+	per_cpu_event = alloc_percpu(struct fls_event);
+	if (!per_cpu_event) {
+		pr_err("fls_def_sensor: failed to allocate per-cpu event buffer\n");
+		return false;
+	}
+
 	fls_config_delay = FLS_DEF_SENSOR_DELAY_DEF;
 	fls_config_max_events = FLS_DEF_SENSOR_MAX_EVENTS_DEF;
 	fls_config_dynamic_samples = FLS_DEF_SENSOR_DYNAMIC_SAMPLES_DEF;
 	fls_config_sample_count = FLS_CONFIG_MAX_SAMPLE_COUNT;
 	fls_config_bytes = 1;
 	fls_config_ipat = 1;
-
 	fls_config_stop_forever = 1;
 
 	fls_config_bytes_hwm = 0;
@@ -1089,5 +887,11 @@ bool fls_def_sensor_init(struct fls_sensor_manager *fsm)
 	fls_config_xxl_window = 0;
 	fls_config_xl_window = 0;
 
-	return fls_sensor_manager_register(fsm, fls_def_sensor_packet_cb, NULL);
+	if (!fls_sensor_manager_register(fsm, fls_def_sensor_packet_cb, NULL)) {
+		free_percpu(per_cpu_event);
+		per_cpu_event = NULL;
+		return false;
+	}
+
+	return true;
 }

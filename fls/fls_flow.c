@@ -17,6 +17,7 @@
 #ifdef FLS_ECM_CLASSIFIER_EMESH_ENABLE
 #include <ecm_classifier_emesh_public.h>
 #endif
+#include "fls_compat.h"
 #include "fls_flow.h"
 #include "fls_chardev.h"
 #include "fls_debug.h"
@@ -30,7 +31,7 @@ unsigned int bucket;
  * fls_flow_get_neigh_ipv4
  *	Returns neighbor reference for a given IPV4 address
  */
-struct neighbour *fls_flow_get_neigh_ipv4(uint32_t ip_addr)
+static struct neighbour *fls_flow_get_neigh_ipv4(uint32_t ip_addr)
 {
 	struct neighbour *neigh;
 	struct rtable *rt;
@@ -39,7 +40,7 @@ struct neighbour *fls_flow_get_neigh_ipv4(uint32_t ip_addr)
 	/*
 	 * search for route entry
 	 */
-	rt = ip_route_output(&init_net, ip_addr, 0, 0, 0);
+	rt = fls_ip_route_output(&init_net, ip_addr, 0, 0, 0);
 	if (IS_ERR(rt)) {
 		return NULL;
 	}
@@ -68,7 +69,7 @@ out:
  * fls_flow_get_macaddr_ipv4()
  * 	Return the hardware (MAC) address of the given IPv4 address, if any.
  */
-int fls_flow_get_macaddr_ipv4(uint32_t ip_addr, uint8_t *mac_addr)
+static int fls_flow_get_macaddr_ipv4(uint32_t ip_addr, uint8_t *mac_addr)
 {
 	struct neighbour *neigh;
 
@@ -202,7 +203,7 @@ fail:
  * fls_flow_print_udp_clf_flow
  *	Print characteristics of singular udp_clf flow
  */
-void fls_flow_print_udp_clf_flow(struct fls_flow_udp_clf *udp_clf_flow)
+static void fls_flow_print_udp_clf_flow(struct fls_flow_udp_clf *udp_clf_flow)
 {
 	if (udp_clf_flow->ip_version == 4) {
 		FLS_TRACE("\nsrc=%pI4 dst=%pI4 ",
@@ -225,7 +226,7 @@ void fls_flow_print_udp_clf_flow(struct fls_flow_udp_clf *udp_clf_flow)
  * fls_flow_print_tm_flow;
  *	Print characteristics of singular tm flow
  */
-void fls_flow_print_tm_flow(struct fls_flow_tm *tm_flow)
+static void fls_flow_print_tm_flow(struct fls_flow_tm *tm_flow)
 {
 	if (tm_flow->ip_version == 4) {
 		FLS_TRACE("\nsrc=%pI4 dst=%pI4 ",
@@ -246,7 +247,7 @@ void fls_flow_print_tm_flow(struct fls_flow_tm *tm_flow)
  * fls_flow_fill_udp_clf_flow
  *	Fill one flow message to be sent to udp_clf via character device
  */
-int fls_flow_fill_udp_clf_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tuple, const struct nf_conntrack_l4proto *l4proto, struct nf_conn_acct *ct_acct, struct fls_flow_udp_clf *udp_clf_flow)
+static int fls_flow_fill_udp_clf_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tuple, const struct nf_conntrack_l4proto *l4proto, struct nf_conn_acct *ct_acct, struct fls_flow_udp_clf *udp_clf_flow)
 {
 	int ret = 1;
 
@@ -275,6 +276,7 @@ int fls_flow_fill_udp_clf_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tu
 	if (!nf_ct_is_confirmed(ct) || nf_ct_is_dying(ct)) {
 		return 0;
 	}
+
 	ret = ecm_classifier_emesh_sawf_get_connection_info(ct, &udp_clf_flow->org_dscp, &udp_clf_flow->ret_dscp,
 			&udp_clf_flow->is_src_wiphy, &udp_clf_flow->is_dst_wiphy);
 #endif
@@ -299,7 +301,7 @@ int fls_flow_fill_udp_clf_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tu
  * fls_flow_fill_tm_flow
  *	Fill one flow message to be sent to FLS CMN via character device
  */
-int fls_flow_fill_tm_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tuple, const struct nf_conntrack_l4proto *l4proto, struct nf_conn_acct *ct_acct, struct fls_flow_tm *tm_flow)
+static int fls_flow_fill_tm_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tuple, const struct nf_conntrack_l4proto *l4proto, struct nf_conn_acct *ct_acct, struct fls_flow_tm *tm_flow)
 {
 	if (!ct || !tuple || !l4proto) {
 		FLS_WARN("Invalid parameters passed to fls_flow_fill_tm_flow");
@@ -384,7 +386,7 @@ int fls_flow_fill_tm_flow(struct nf_conn *ct, struct nf_conntrack_tuple *tuple, 
  * fls_flow_push_stats_req_work
  *	Worker Function to Push Stats to Userspace Periodically
  */
-void fls_flow_push_stats_req_work(struct work_struct *work)
+static void fls_flow_push_stats_req_work(struct work_struct *work)
 {
 	int i, batch_count, j;
 	bool past_cursor;
